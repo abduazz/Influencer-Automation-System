@@ -262,8 +262,8 @@ class AuthService
                 continue;
             }
             [$rawKey, $rawVal] = explode('=', $pair, 2);
-            $key = urldecode($rawKey);
-            $val = urldecode($rawVal);
+            $key = rawurldecode($rawKey);
+            $val = rawurldecode($rawVal);
 
             if ($key === 'hash') {
                 $providedHash = $val;

@@ -106,6 +106,26 @@ function extractTelegramWebAppInitData(): string | null {
   return queryData && queryData.trim() !== '' ? queryData.trim() : null;
 }
 
+function detectTelegramWebApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const searchParams = new URLSearchParams(window.location.search);
+  const hash = window.location.hash ? window.location.hash.replace(/^#/, '') : '';
+  const hashParams = hash ? new URLSearchParams(hash) : null;
+  const tgWebApp = (window as any).Telegram?.WebApp;
+  const sdkPlatform = tgWebApp?.platform;
+
+  return (
+    searchParams.has('tgWebAppPlatform') ||
+    searchParams.has('tgWebAppVersion') ||
+    searchParams.has('tgWebAppData') ||
+    Boolean(hashParams?.has('tgWebAppPlatform')) ||
+    Boolean(hashParams?.has('tgWebAppVersion')) ||
+    Boolean(hashParams?.has('tgWebAppData')) ||
+    (typeof sdkPlatform === 'string' && sdkPlatform !== '' && sdkPlatform !== 'unknown') ||
+    Boolean(extractTelegramWebAppInitData())
+  );
+}
+
 export default function App() {
   // Synchronous instant bootstrap cache (HTML preload or localStorage)
   const initialBootstrap = useMemo(() => getInitialBootstrapData(), []);
@@ -232,7 +252,7 @@ export default function App() {
   const [bloggerRequisitesList, setBloggerRequisitesList] = useState<BloggerRequisites[]>([]);
   const [activeRequisitesToken, setActiveRequisitesToken] = useState<string | undefined>(undefined);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
-  const [isTelegramWebApp, setIsTelegramWebApp] = useState<boolean>(false);
+  const [isTelegramWebApp, setIsTelegramWebApp] = useState<boolean>(() => detectTelegramWebApp());
   const [reportsInitialState, setReportsInitialState] = useState<{
     projectId?: string;
     bloggerName?: string;
@@ -494,6 +514,7 @@ export default function App() {
       }
 
       // 3. Telegram Mini App cryptographic initData authentication (silent)
+      let tgAuthError: string | null = null;
       const tgInitData = extractTelegramWebAppInitData();
       if (tgInitData) {
         try {
@@ -501,13 +522,15 @@ export default function App() {
           if (!cancelled) {
             setStoredAuthToken(res.token);
             setCurrentUser(res.user);
+            setAuthChecked(true);
           }
-        } catch {
-          // If Mini App Telegram is not registered, fall through to OTP login
-        } finally {
-          if (!cancelled) setAuthChecked(true);
+          return;
+        } catch (err: any) {
+          if (err?.status === 403 && err?.message) {
+            tgAuthError = err.message;
+          }
+          // Fall through to standard session check (/api/auth/me) before showing OTP login
         }
-        return;
       }
 
       // 4. Standard session / Bearer token check (with seamless legacy session upgrade)
@@ -542,6 +565,9 @@ export default function App() {
             }
           }
 
+          if (tgAuthError) {
+            setAuthError(tgAuthError);
+          }
           setCurrentUser(null);
         }
       } catch {
@@ -1108,19 +1134,43 @@ export default function App() {
   // Watcher listening for URL search parameters to route between tabs
   useEffect(() => {
     // Detect if we are running in a real Telegram WebApp
-    const searchParams = new URLSearchParams(window.location.search);
-    const isTg = searchParams.get('tgWebAppPlatform') !== null ||
-      searchParams.get('tgWebAppVersion') !== null ||
-      window.location.search.includes('tgWebAppPlatform') ||
-      Boolean(extractTelegramWebAppInitData());
+    const isTg = detectTelegramWebApp();
+
+    const notifyTelegramReady = (): boolean => {
+      const webApp = (window as any).Telegram?.WebApp;
+      if (!webApp) return false;
+      try {
+        webApp.ready?.();
+        webApp.expand?.();
+      } catch {}
+      return true;
+    };
 
     if (isTg) {
       setIsTelegramWebApp(true);
       setActiveTab('reports');
-      try {
-        (window as any).Telegram?.WebApp?.ready?.();
-        (window as any).Telegram?.WebApp?.expand?.();
-      } catch {}
+      notifyTelegramReady();
+    }
+
+    // If telegram-web-app.js finishes loading slightly after mount, ensure ready()/expand() still run
+    let sdkPollTimer: number | null = null;
+    if (!(window as any).Telegram?.WebApp) {
+      let attempts = 0;
+      sdkPollTimer = window.setInterval(() => {
+        attempts += 1;
+        if (notifyTelegramReady()) {
+          if (detectTelegramWebApp()) {
+            setIsTelegramWebApp(true);
+          }
+          if (sdkPollTimer !== null) {
+            window.clearInterval(sdkPollTimer);
+            sdkPollTimer = null;
+          }
+        } else if (attempts >= 20 && sdkPollTimer !== null) {
+          window.clearInterval(sdkPollTimer);
+          sdkPollTimer = null;
+        }
+      }, 150);
     }
 
     const parseUrlRoute = () => {
@@ -1152,6 +1202,8 @@ export default function App() {
         return;
       } else if (page && ALL_VALID_TABS.includes(page as any)) {
         setActiveTab(page as any);
+      } else if (isTg) {
+        setActiveTab('reports');
       } else {
         const cached = localStorage.getItem('tezi_active_tab') as AppTab;
         if (cached === 'logs' || cached === 'timeline') {
@@ -1159,7 +1211,7 @@ export default function App() {
           setActiveTab('projects');
         } else if (cached && ALL_VALID_TABS.includes(cached)) {
           setActiveTab(cached);
-        } else if (!isTg) {
+        } else {
           setActiveTab('projects');
         }
       }
@@ -1170,7 +1222,12 @@ export default function App() {
 
     // Listen for custom address mutations
     window.addEventListener('popstate', parseUrlRoute);
-    return () => window.removeEventListener('popstate', parseUrlRoute);
+    return () => {
+      window.removeEventListener('popstate', parseUrlRoute);
+      if (sdkPollTimer !== null) {
+        window.clearInterval(sdkPollTimer);
+      }
+    };
   }, []);
 
   // Update browser URL query string whenever activeTab changes
@@ -1181,12 +1238,13 @@ export default function App() {
     localStorage.setItem('tezi_active_tab', activeTab);
 
     const params = new URLSearchParams(window.location.search);
+    const hashSuffix = window.location.hash || '';
 
     if (activeTab === 'blogger') {
       if (params.get('cabinet') !== 'true') {
         params.set('cabinet', 'true');
         params.delete('page');
-        window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+        window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}${hashSuffix}`);
       }
     } else {
       if (params.get('page') !== activeTab) {
@@ -1195,10 +1253,10 @@ export default function App() {
         params.delete('platform');
         params.delete('slots_count');
         params.set('page', activeTab);
-        window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+        window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}${hashSuffix}`);
       }
     }
-  }, [activeTab, isBloggerCabinetRoute, isRequisitesRoute, isTimelineSubdomain]);
+  }, [activeTab, authChecked, currentUser, isBloggerCabinetRoute, isRequisitesRoute, isTimelineSubdomain]);
 
   // Resolve allowed pages and projects for the active user
   const allowedPages = activeUser?.allowedPages || ['projects', 'timeline', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'bulk_purchases', 'reports_feed', 'other_expenses'];

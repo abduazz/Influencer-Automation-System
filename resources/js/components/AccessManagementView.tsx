@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AllowedUser, Project, SubdomainItem } from '../data/mockData';
 import { translations, Language } from '../translations';
 import {
@@ -195,6 +195,22 @@ export default function AccessManagementView({
   const selectedPagesCount = Object.values(pagesPermissions).filter(Boolean).length;
   const selectedMetricsCount = Object.values(metricsPermissions).filter(Boolean).length;
 
+  const resetUserForm = () => {
+    setEditingUser(null);
+    setName('');
+    setTelegramUsername('');
+    setEmail('');
+    setSelectedRole('pr_manager');
+    setAccessLevel('tier2');
+  };
+
+  // Clear edit mode if the edited user was deleted or disappeared after data refresh
+  useEffect(() => {
+    if (editingUser && !allowedUsers.some((u) => u.id === editingUser.id)) {
+      resetUserForm();
+    }
+  }, [allowedUsers, editingUser]);
+
   const handleDownloadBackup = () => {
     window.open(downloadDatabaseBackupUrl(), '_blank');
   };
@@ -376,6 +392,9 @@ export default function AccessManagementView({
     if (confirm(confirmMsg)) {
       try {
         await onRemoveUser(user.id);
+        if (editingUser && editingUser.id === user.id) {
+          resetUserForm();
+        }
         setSuccessMsg(t.removeSuccessToast);
         setTimeout(() => setSuccessMsg(null), 4000);
       } catch (err: any) {
@@ -628,8 +647,8 @@ export default function AccessManagementView({
             type="button"
             onClick={() => setActiveMainTab('users')}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg transition cursor-pointer ${activeMainTab === 'users'
-                ? 'bg-white text-black shadow-xs font-extrabold'
-                : 'text-neutral-500 hover:text-black'
+              ? 'bg-white text-black shadow-xs font-extrabold'
+              : 'text-neutral-500 hover:text-black'
               }`}
           >
             <Users className="w-3.5 h-3.5" />
@@ -643,8 +662,8 @@ export default function AccessManagementView({
             type="button"
             onClick={() => setActiveMainTab('workspaces')}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg transition cursor-pointer ${activeMainTab === 'workspaces'
-                ? 'bg-white text-black shadow-xs font-extrabold'
-                : 'text-neutral-500 hover:text-black'
+              ? 'bg-white text-black shadow-xs font-extrabold'
+              : 'text-neutral-500 hover:text-black'
               }`}
           >
             <Globe className="w-3.5 h-3.5 text-blue-600" />
@@ -702,12 +721,7 @@ export default function AccessManagementView({
               {editingUser && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingUser(null);
-                    setName('');
-                    setTelegramUsername('');
-                    setEmail('');
-                  }}
+                  onClick={resetUserForm}
                   className="text-[10px] font-bold text-neutral-400 hover:text-black"
                 >
                   {t.cancelBtn}
@@ -794,8 +808,8 @@ export default function AccessManagementView({
                       setSelectedRole('executive');
                     }}
                     className={`p-3 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between gap-1.5 ${accessLevel === 'tier1'
-                        ? 'border-amber-400 bg-amber-50/60 shadow-xs'
-                        : 'border-neutral-200 bg-neutral-50/50 hover:bg-neutral-100/60'
+                      ? 'border-amber-400 bg-amber-50/60 shadow-xs'
+                      : 'border-neutral-200 bg-neutral-50/50 hover:bg-neutral-100/60'
                       }`}
                   >
                     <div className="flex items-center gap-1.5">
@@ -816,8 +830,8 @@ export default function AccessManagementView({
                       setSelectedRole('pr_manager');
                     }}
                     className={`p-3 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between gap-1.5 ${accessLevel === 'tier2'
-                        ? 'border-blue-400 bg-blue-50/60 shadow-xs'
-                        : 'border-neutral-200 bg-neutral-50/50 hover:bg-neutral-100/60'
+                      ? 'border-blue-400 bg-blue-50/60 shadow-xs'
+                      : 'border-neutral-200 bg-neutral-50/50 hover:bg-neutral-100/60'
                       }`}
                   >
                     <div className="flex items-center gap-1.5">
@@ -1261,8 +1275,8 @@ export default function AccessManagementView({
                   type="button"
                   onClick={() => setUserRoleFilter(f.key)}
                   className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${userRoleFilter === f.key
-                      ? 'bg-black text-white font-black shadow-xs'
-                      : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-600'
+                    ? 'bg-black text-white font-black shadow-xs'
+                    : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-600'
                     }`}
                 >
                   {f.label}
@@ -1299,10 +1313,10 @@ export default function AccessManagementView({
                         <tr
                           key={user.id}
                           className={`transition duration-150 ${isExec
-                              ? 'bg-amber-50/30 hover:bg-amber-100/30 border-l-4 border-l-amber-500'
-                              : isSuper
-                                ? 'bg-neutral-50/40 hover:bg-neutral-100/40 border-l-4 border-l-black'
-                                : 'hover:bg-neutral-50/50'
+                            ? 'bg-amber-50/30 hover:bg-amber-100/30 border-l-4 border-l-amber-500'
+                            : isSuper
+                              ? 'bg-neutral-50/40 hover:bg-neutral-100/40 border-l-4 border-l-black'
+                              : 'hover:bg-neutral-50/50'
                             }`}
                         >
                           <td className="py-3.5 px-4">

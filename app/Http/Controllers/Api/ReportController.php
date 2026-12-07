@@ -230,7 +230,11 @@ class ReportController extends Controller
                     $existingIntegration = null;
                     if ($request->filled('integrationId')) {
                         $candidate = Integration::find($request->input('integrationId'));
-                        if ($candidate && (empty($cleanBloggerName) || Integration::bloggerNamesMatch($candidate->blogger_name, $cleanBloggerName))) {
+                        if (
+                            $candidate &&
+                            (string) $candidate->project_id === (string) $targetProjectId &&
+                            (empty($cleanBloggerName) || Integration::bloggerNamesMatch($candidate->blogger_name, $cleanBloggerName))
+                        ) {
                             $existingIntegration = $candidate;
                         }
                     }
@@ -392,9 +396,24 @@ class ReportController extends Controller
 
             // Robust resolution of cabinet token
             if ($paymentType !== 'other' && empty($cabinetToken)) {
+                $cleanBloggerName = trim(str_replace(['@', '#'], '', $report->channel_blogger ?? ''));
+                $targetProj = $report->project_id;
+                if (!$targetProj && !empty($report->slots_config)) {
+                    foreach ($report->slots_config as $slot) {
+                        if (!empty($slot['projectId'])) {
+                            $targetProj = $slot['projectId'];
+                            break;
+                        }
+                    }
+                }
+
                 if ($request->filled('integrationId')) {
                     $int = Integration::find($request->input('integrationId'));
-                    if ($int) {
+                    if (
+                        $int &&
+                        (!$targetProj || (string) $int->project_id === (string) $targetProj) &&
+                        (empty($cleanBloggerName) || Integration::bloggerNamesMatch($int->blogger_name, $cleanBloggerName))
+                    ) {
                         if (blank($int->blogger_cabinet_token)) {
                             $int->blogger_cabinet_token = Integration::generateCabinetToken($int->blogger_name ?: ($report->channel_blogger ?? 'blogger'));
                             $int->saveQuietly();
@@ -404,17 +423,6 @@ class ReportController extends Controller
                 }
 
                 if (empty($cabinetToken)) {
-                    $cleanBloggerName = trim(str_replace(['@', '#'], '', $report->channel_blogger ?? ''));
-                    $targetProj = $report->project_id;
-                    if (!$targetProj && !empty($report->slots_config)) {
-                        foreach ($report->slots_config as $slot) {
-                            if (!empty($slot['projectId'])) {
-                                $targetProj = $slot['projectId'];
-                                break;
-                            }
-                        }
-                    }
-
                     $query = Integration::query();
                     if ($targetProj) {
                         $query->where('project_id', $targetProj);
@@ -429,7 +437,7 @@ class ReportController extends Controller
                     });
                     $integration = $query->latest('id')->first();
 
-                    if (!$integration && $cleanBloggerName !== '') {
+                    if (!$integration && !$targetProj && $cleanBloggerName !== '') {
                         $integration = Integration::where(function ($q) use ($cleanBloggerName) {
                             $q->whereRaw('LOWER(blogger_name) = ?', [strtolower($cleanBloggerName)])
                                 ->orWhereRaw('LOWER(blogger_name) = ?', ['@' . strtolower($cleanBloggerName)])

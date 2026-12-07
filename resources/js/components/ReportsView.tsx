@@ -199,29 +199,29 @@ export default function ReportsView({
   ) => {
     if (!selectedName || !selectedName.trim()) return;
 
-    const clean = selectedName.replace(/^[@#]/, '').trim().toLowerCase();
+    const clean = selectedName.replace(/[@#]/g, '').trim().toLowerCase();
     const effectiveProjectId = targetProjectId !== undefined ? targetProjectId : projectId;
 
     // 1. Find all matching integrations for this blogger
     const matchingInts = integrations.filter((i) => {
       if (!i.bloggerName) return false;
-      return i.bloggerName.replace(/^[@#]/, '').trim().toLowerCase() === clean;
+      return i.bloggerName.replace(/[@#]/g, '').trim().toLowerCase() === clean;
     });
+
+    const projectScopedInts = effectiveProjectId
+      ? matchingInts.filter((i) => String(i.projectId) === String(effectiveProjectId))
+      : [];
 
     // Best integration resolution order:
     // a) In target/current project AND (ready_for_payment OR active)
     // b) In target/current project
-    // c) ANY project AND (ready_for_payment OR active)
-    // d) Any matching integration (latest by array order)
-    let bestInt = matchingInts.find(
-      (i) =>
-        effectiveProjectId &&
-        String(i.projectId) === String(effectiveProjectId) &&
-        (i.kanbanStage === 'ready_for_payment' || i.status === 'active')
-    );
-    if (!bestInt && effectiveProjectId) {
-      bestInt = matchingInts.find((i) => String(i.projectId) === String(effectiveProjectId));
-    }
+    // c) ANY project AND (ready_for_payment OR active) — profile prefill only
+    // d) Any matching integration (latest by array order) — profile prefill only
+    const projectBestInt =
+      projectScopedInts.find((i) => i.kanbanStage === 'ready_for_payment' || i.status === 'active') ||
+      projectScopedInts[projectScopedInts.length - 1];
+
+    let bestInt = projectBestInt;
     if (!bestInt) {
       bestInt = matchingInts.find((i) => i.kanbanStage === 'ready_for_payment' || i.status === 'active');
     }
@@ -310,13 +310,17 @@ export default function ReportsView({
       setProjectId(resolvedProjectId);
     }
 
-    // 8. Deal / Integration link
+    // 8. Deal / Integration link — strictly scope to resolvedProjectId so a completed deal in another project never hijacks a new project's report/cabinet
+    const dealScopeInts = resolvedProjectId
+      ? matchingInts.filter((i) => String(i.projectId) === String(resolvedProjectId))
+      : [];
     const targetDeal =
-      bestInt && (bestInt.kanbanStage === 'ready_for_payment' || bestInt.status === 'active' || bestInt.kanbanStage === 'completed' || bestInt.status === 'completed' || String(bestInt.id) === given.integrationId)
-        ? bestInt
-        : matchingInts.find((i) => i.kanbanStage === 'ready_for_payment') || matchingInts[0];
-    if (targetDeal && (!preserve || given.integrationId === undefined)) {
-      setCurrentIntegrationId(String(targetDeal.id));
+      (given.integrationId ? dealScopeInts.find((i) => String(i.id) === String(given.integrationId)) : undefined) ||
+      dealScopeInts.find((i) => i.kanbanStage === 'ready_for_payment' || i.status === 'active') ||
+      dealScopeInts[dealScopeInts.length - 1] ||
+      null;
+    if (!preserve || given.integrationId === undefined) {
+      setCurrentIntegrationId(targetDeal ? String(targetDeal.id) : null);
     }
 
     // 9. Price per slot & Slots count & Calculations
@@ -404,18 +408,20 @@ export default function ReportsView({
 
   const handleProjectChange = (newProjId: string) => {
     setProjectId(newProjId);
-    if (channelBlogger && channelBlogger.trim()) {
-      const clean = channelBlogger.replace(/^[@#]/, '').trim().toLowerCase();
-      const projDeal = integrations.find(
+    if (channelBlogger && channelBlogger.trim() && newProjId) {
+      const clean = channelBlogger.replace(/[@#]/g, '').trim().toLowerCase();
+      const projDeals = integrations.filter(
         (i) =>
           String(i.projectId) === String(newProjId) &&
           i.bloggerName &&
-          i.bloggerName.replace(/^[@#]/, '').trim().toLowerCase() === clean
+          i.bloggerName.replace(/[@#]/g, '').trim().toLowerCase() === clean
       );
+      const projDeal =
+        projDeals.find((i) => i.kanbanStage === 'ready_for_payment' || i.status === 'active') ||
+        projDeals[projDeals.length - 1];
+
       if (projDeal) {
-        if (projDeal.kanbanStage === 'ready_for_payment' || projDeal.status === 'active') {
-          setCurrentIntegrationId(String(projDeal.id));
-        }
+        setCurrentIntegrationId(String(projDeal.id));
         if (projDeal.pricePerSlot && Number(projDeal.pricePerSlot) > 0) {
           handlePricePerSlotChange(Number(projDeal.pricePerSlot));
           if (projDeal.slotsCount && projDeal.slotsCount > 0 && paymentType !== 'remaining') {
@@ -431,7 +437,11 @@ export default function ReportsView({
         if (projDeal.platform) {
           setPlatform(projDeal.platform);
         }
+      } else {
+        setCurrentIntegrationId(null);
       }
+    } else {
+      setCurrentIntegrationId(null);
     }
   };
 
@@ -973,6 +983,16 @@ export default function ReportsView({
       }
     }
 
+    const linkedIntegration =
+      !isMultiProject && currentIntegrationId
+        ? integrations.find(
+            (i) =>
+              String(i.id) === String(currentIntegrationId) &&
+              (!projectId || String(i.projectId) === String(projectId))
+          )
+        : undefined;
+    const validIntegrationId = linkedIntegration ? String(linkedIntegration.id) : null;
+
     const payload: any = {
       date,
       destination: destination.trim(),
@@ -982,7 +1002,7 @@ export default function ReportsView({
       receipts,
       lang,
       createdBy: currentUserName || currentUserEmail || undefined,
-      ...(currentIntegrationId ? { integrationId: currentIntegrationId } : {})
+      ...(validIntegrationId ? { integrationId: validIntegrationId } : {})
     };
 
     if (paymentType === 'other') {
@@ -1040,12 +1060,11 @@ export default function ReportsView({
       setIsSubmitting(true);
       const createdReport = await onAddReport(payload);
 
-      // Resolve cabinet token: prefer response from backend, then fallback to current integration
+      // Resolve cabinet token: prefer response from backend, then fallback to project-matched current integration
       let effectiveCabinetToken = createdReport?.bloggerCabinetToken || null;
-      if (!effectiveCabinetToken && currentIntegrationId) {
-        const foundInt = integrations.find((i) => String(i.id) === String(currentIntegrationId));
-        if (foundInt?.bloggerCabinetToken) {
-          effectiveCabinetToken = foundInt.bloggerCabinetToken;
+      if (!effectiveCabinetToken && validIntegrationId) {
+        if (linkedIntegration?.bloggerCabinetToken) {
+          effectiveCabinetToken = linkedIntegration.bloggerCabinetToken;
         }
       }
 
@@ -1504,6 +1523,7 @@ export default function ReportsView({
                                   onClick={() => {
                                     setBloggerType('existing');
                                     setChannelBlogger('');
+                                    setCurrentIntegrationId(null);
                                   }}
                                   className={`py-1 rounded-lg border text-[9px] font-bold transition duration-100 ${bloggerType === 'existing'
                                       ? 'bg-black border-black text-white'
@@ -2347,12 +2367,16 @@ export default function ReportsView({
                   const matchingInts = integrations.filter(
                     (i) => i.bloggerName && i.bloggerName.replace(/^[@#]/, '').trim().toLowerCase() === clean
                   );
-                  const bestInt = matchingInts.find(
-                    (i) =>
-                      projectId &&
-                      String(i.projectId) === String(projectId) &&
-                      (i.kanbanStage === 'ready_for_payment' || i.status === 'active')
-                  ) || matchingInts.find(i => i.kanbanStage === 'ready_for_payment' || i.status === 'active') || matchingInts[matchingInts.length - 1];
+                  const bestInt =
+                    matchingInts.find(
+                      (i) =>
+                        projectId &&
+                        String(i.projectId) === String(projectId) &&
+                        (i.kanbanStage === 'ready_for_payment' || i.status === 'active')
+                    ) ||
+                    (projectId ? matchingInts.find((i) => String(i.projectId) === String(projectId)) : undefined) ||
+                    matchingInts.find((i) => i.kanbanStage === 'ready_for_payment' || i.status === 'active') ||
+                    matchingInts[matchingInts.length - 1];
 
                   const bestRep = (reports || []).slice().reverse().find(
                     (r) => r.channelBlogger && r.channelBlogger.replace(/^[@#]/, '').trim().toLowerCase() === clean

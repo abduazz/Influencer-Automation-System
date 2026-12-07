@@ -358,6 +358,155 @@ Artisan::command('integrations:sync-reports {--id= : Specific integration ID to 
     $this->info("Completed! {$syncedCount} integration(s) updated from actual reports.");
 })->purpose('Recalculate and sync integrations financials and slots from reports');
 
+Artisan::command('integrations:repair-from-reports {--dry-run : Preview missing integrations and fixes without saving}', function () {
+    $dryRun = (bool) $this->option('dry-run');
+    $reports = \App\Models\Report::with('project')
+        ->where(function ($q) {
+            $q->whereNull('payment_type')
+              ->orWhere('payment_type', '!=', 'other');
+        })
+        ->orderBy('date', 'asc')
+        ->orderBy('id', 'asc')
+        ->get();
+
+    $existingIntegrations = \App\Models\Integration::all();
+    $createdCount = 0;
+    $createdKeys = [];
+
+    foreach ($reports as $report) {
+        $cleanBloggerName = trim(str_replace(['@', '#'], '', (string) $report->channel_blogger));
+        $normBloggerName = \App\Models\Integration::normalizeBloggerName($cleanBloggerName);
+        if ($cleanBloggerName === '' || $normBloggerName === '') {
+            continue;
+        }
+
+        $projectGroups = [];
+        if (!empty($report->slots_config) && is_array($report->slots_config)) {
+            foreach ($report->slots_config as $slot) {
+                $pId = !empty($slot['projectId']) ? (string) $slot['projectId'] : null;
+                if ($pId !== null) {
+                    if (!isset($projectGroups[$pId])) {
+                        $projectGroups[$pId] = [
+                            'slots_count' => 0,
+                            'slots_config' => [],
+                        ];
+                    }
+                    $projectGroups[$pId]['slots_count']++;
+                    $projectGroups[$pId]['slots_config'][] = $slot;
+                }
+            }
+        }
+
+        if (empty($projectGroups) && $report->project_id) {
+            $projectGroups[(string) $report->project_id] = [
+                'slots_count' => (int) ($report->slots_count ?? 1),
+                'slots_config' => is_array($report->slots_config) ? $report->slots_config : [],
+            ];
+        }
+
+        foreach ($projectGroups as $targetProjectId => $group) {
+            $dedupKey = "{$targetProjectId}_{$normBloggerName}";
+            $matched = $existingIntegrations->first(function ($int) use ($targetProjectId, $cleanBloggerName) {
+                return (string) $int->project_id === (string) $targetProjectId
+                    && \App\Models\Integration::bloggerNamesMatch($int->blogger_name, $cleanBloggerName);
+            });
+
+            if ($matched || isset($createdKeys[$dedupKey])) {
+                continue;
+            }
+
+            $groupSlotsCount = max(1, (int) $group['slots_count']);
+            if ($report->payment_type === 'full') {
+                $groupPaidSlotsCount = $groupSlotsCount;
+            } elseif ($report->payment_type === 'remaining') {
+                $groupPaidSlotsCount = $groupSlotsCount;
+            } else {
+                $groupPaidSlotsCount = ($report->slots_count > 0)
+                    ? (int) round(($groupSlotsCount / $report->slots_count) * $report->paid_slots_count)
+                    : (int) ($report->paid_slots_count ?? 0);
+            }
+
+            $projName = $report->project?->name ?? "Project #{$targetProjectId}";
+
+            if ($dryRun) {
+                $this->warn("[DRY-RUN] Report #{$report->id} ({$cleanBloggerName}) in {$projName} has no integration -> will create a new integration and cabinet.");
+                $createdKeys[$dedupKey] = true;
+                $createdCount++;
+                continue;
+            }
+
+            $token = \App\Models\Integration::generateCabinetToken($cleanBloggerName);
+            $startDate = $report->date ? \Carbon\Carbon::parse($report->date) : now();
+            $endDate = $startDate->copy()->addDays(14);
+
+            $newIntegration = \App\Models\Integration::create([
+                'project_id' => $targetProjectId,
+                'blogger_name' => $cleanBloggerName,
+                'blogger_page_link' => $report->blogger_page_link,
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+                'platform' => $report->platform ?: 'Instagram',
+                'referral_link' => $report->destination,
+                'price_per_slot' => $report->price_per_slot ?? 0,
+                'slots_count' => $groupSlotsCount,
+                'paid_slots_count' => $groupPaidSlotsCount,
+                'status' => 'active',
+                'kanban_stage' => 'paid_in_progress',
+                'blogger_cabinet_token' => $token,
+                'slots_config' => $group['slots_config'],
+                'created_by' => $report->created_by,
+            ]);
+            $newIntegration->syncWithReports();
+            $existingIntegrations->push($newIntegration);
+            $createdKeys[$dedupKey] = true;
+            $createdCount++;
+
+            $this->info("Created Integration #{$newIntegration->id} for {$cleanBloggerName} in {$projName} (token: {$newIntegration->blogger_cabinet_token}).");
+        }
+    }
+
+    $restoredCount = 0;
+    foreach (\App\Models\Integration::all() as $integration) {
+        if (!$dryRun) {
+            $integration->syncWithReports();
+            $integration->refresh();
+        }
+
+        $totalSlots = (int) ($integration->slots_count ?? 0);
+        if ($totalSlots <= 0 && is_array($integration->slots_config)) {
+            $totalSlots = count($integration->slots_config);
+        }
+        $sub = $integration->submissions()->first();
+        if ($totalSlots <= 0 || !$sub || !is_array($sub->data)) {
+            continue;
+        }
+
+        $allFilled = true;
+        for ($i = 1; $i <= $totalSlots; $i++) {
+            $val = $sub->data["slot_{$i}"] ?? null;
+            if (!is_string($val) || trim($val) === '') {
+                $allFilled = false;
+                break;
+            }
+        }
+
+        if ($allFilled && $integration->status !== 'paused' && ($integration->kanban_stage !== 'completed' || $integration->status !== 'completed')) {
+            if ($dryRun) {
+                $this->warn("[DRY-RUN] Integration #{$integration->id} ({$integration->blogger_name}, proj #{$integration->project_id}) has all {$totalSlots} slots filled -> will restore status to completed.");
+            } else {
+                $integration->update([
+                    'kanban_stage' => 'completed',
+                    'status' => 'completed',
+                ]);
+                $this->info("Restored Integration #{$integration->id} ({$integration->blogger_name}) to completed.");
+            }
+            $restoredCount++;
+        }
+    }
+
+    $this->info(($dryRun ? '[DRY-RUN] ' : '') . "Done! Created missing integrations: {$createdCount}, restored completed status: {$restoredCount}.");
+})->purpose('Create missing project integrations from existing reports and restore completed statuses without touching Telegram/Sheets');
+
 Artisan::command('db:backup {--telegram : Send backup to Telegram topic #597} {--local-only : Only create local backup}', function () {
     \Illuminate\Support\Facades\Log::info("[BACKUP] Starting database backup execution...");
     $service = new \App\Services\DatabaseBackupService();

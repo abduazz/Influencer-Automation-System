@@ -33,6 +33,11 @@ const cleanBloggerStr = (s?: string | null): string => {
   return s.replace(/[@#]/g, '').trim().toLowerCase();
 };
 
+const normalizeBloggerStr = (s?: string | null): string => {
+  if (!s) return '';
+  return s.replace(/[@#\s_\-\.]+/g, '').trim().toLowerCase();
+};
+
 const findMatchingIntegration = (rep: Report, integrations: Integration[]): Integration | null => {
   if (rep.paymentType === 'other' || !rep.channelBlogger) return null;
   if (rep.integrationId) {
@@ -41,39 +46,48 @@ const findMatchingIntegration = (rep: Report, integrations: Integration[]): Inte
   }
 
   const cleanRepName = cleanBloggerStr(rep.channelBlogger);
-  if (!cleanRepName) return null;
-  const repProjId = rep.projectId ? String(rep.projectId) : null;
+  const normRepName = normalizeBloggerStr(rep.channelBlogger);
+  if (!cleanRepName && !normRepName) return null;
 
-  // 1. Exact match with same projectId and platform
-  const exactWithProjPlatform = integrations.find(i =>
-    (!repProjId || String(i.projectId) === repProjId) &&
+  const repProjId = rep.projectId ? String(rep.projectId) : null;
+  const slotProjIds = !repProjId && Array.isArray(rep.slotsConfig)
+    ? Array.from(new Set(rep.slotsConfig.map(s => (s?.projectId ? String(s.projectId) : '')).filter(Boolean)))
+    : [];
+
+  const scopedIntegrations = repProjId
+    ? integrations.filter(i => String(i.projectId) === repProjId)
+    : (slotProjIds.length > 0
+        ? integrations.filter(i => slotProjIds.includes(String(i.projectId)))
+        : integrations);
+
+  // 1. Exact match with same platform within scoped project(s)
+  const exactWithPlatform = scopedIntegrations.find(i =>
     cleanBloggerStr(i.bloggerName) === cleanRepName &&
     (!rep.platform || !i.platform || i.platform.toLowerCase() === rep.platform.toLowerCase())
   );
-  if (exactWithProjPlatform) return exactWithProjPlatform;
+  if (exactWithPlatform) return exactWithPlatform;
 
-  // 2. Exact match with same projectId
-  const exactWithProj = integrations.find(i =>
-    (!repProjId || String(i.projectId) === repProjId) &&
-    cleanBloggerStr(i.bloggerName) === cleanRepName
-  );
-  if (exactWithProj) return exactWithProj;
+  // 2. Exact match within scoped project(s)
+  const exactInScope = scopedIntegrations.find(i => cleanBloggerStr(i.bloggerName) === cleanRepName);
+  if (exactInScope) return exactInScope;
 
-  // 3. Exact match across any project
-  const exactAny = integrations.find(i => cleanBloggerStr(i.bloggerName) === cleanRepName);
-  if (exactAny) return exactAny;
+  // 3. Normalized match with same platform within scoped project(s)
+  if (normRepName) {
+    const normWithPlatform = scopedIntegrations.find(i =>
+      normalizeBloggerStr(i.bloggerName) === normRepName &&
+      (!rep.platform || !i.platform || i.platform.toLowerCase() === rep.platform.toLowerCase())
+    );
+    if (normWithPlatform) return normWithPlatform;
 
-  // 4. Token / Alias / Substring match within the same project:
-  // Examples:
-  // - "Husanjon - Prettyman" matches "Husanjon"
-  // - "Nodir - Inomarka hayda" matches "Inomarka hayda"
-  // - "Komila Lolo" matches "Komila"
-  // - "Shaxzoda Zarifjonovna" matches "Shaxzoda Zarifjonova"
-  // - "Sardor Abdumannonov" matches "Sardor"
+    // 4. Normalized match within scoped project(s)
+    const normInScope = scopedIntegrations.find(i => normalizeBloggerStr(i.bloggerName) === normRepName);
+    if (normInScope) return normInScope;
+  }
+
+  // 5. Token / Alias / Substring match within the scoped project(s)
   const repWords = cleanRepName.split(/[\s\-_/]+/).filter(w => w.length >= 3);
   if (repWords.length > 0) {
-    const aliasMatch = integrations.find(i => {
-      if (repProjId && String(i.projectId) !== repProjId) return false;
+    const aliasMatch = scopedIntegrations.find(i => {
       const intName = cleanBloggerStr(i.bloggerName);
       if (!intName) return false;
       const intWords = intName.split(/[\s\-_/]+/).filter(w => w.length >= 3);

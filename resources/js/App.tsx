@@ -813,8 +813,14 @@ export default function App() {
     // Optimistically update integration deal stage if it was in ready_for_payment
     const nowIso = new Date().toISOString();
     setIntegrations((prev) => prev.map((item) => {
-      const isTarget = (newRep.integrationId && String(item.id) === String(newRep.integrationId)) ||
-        (!newRep.integrationId && newRep.channelBlogger && item.bloggerName.toLowerCase().trim() === newRep.channelBlogger.toLowerCase().trim() && String(item.projectId) === String(newRep.projectId));
+      const isTarget =
+        (newRep.integrationId &&
+          String(item.id) === String(newRep.integrationId) &&
+          (!newRep.projectId || String(item.projectId) === String(newRep.projectId))) ||
+        (!newRep.integrationId &&
+          newRep.channelBlogger &&
+          item.bloggerName.toLowerCase().trim() === newRep.channelBlogger.toLowerCase().trim() &&
+          String(item.projectId) === String(newRep.projectId));
 
       if (isTarget) {
         return {

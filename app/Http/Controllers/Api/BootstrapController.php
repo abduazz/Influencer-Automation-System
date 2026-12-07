@@ -20,10 +20,11 @@ class BootstrapController extends Controller
         $intCtrl = app(IntegrationController::class);
         $repCtrl = app(ReportController::class);
         $subCtrl = app(BloggerSubmissionController::class);
-        $bulkCtrl = app(BulkPurchaseController::class);
         $kanbanCtrl = app(KanbanColumnController::class);
 
         $subdomainCtrl = app(SubdomainController::class);
+        $oneTimeCtrl = app(OneTimePaymentController::class);
+        $otherOrderCtrl = app(OtherPaymentOrderController::class);
 
         return [
             'users' => $userCtrl->index()->getData(true),
@@ -46,9 +47,10 @@ class BootstrapController extends Controller
             'integrations' => $intCtrl->index($request)->getData(true),
             'reports' => $repCtrl->index($request)->getData(true),
             'submissions' => $subCtrl->index($request)->getData(true),
-            'bulkPurchases' => $bulkCtrl->index($request)->getData(true),
             'kanbanColumns' => $kanbanCtrl->index()->getData(true),
             'bloggerRequisites' => $intCtrl->getRequisites()->getData(true),
+            'oneTimePayments' => $oneTimeCtrl->index()->getData(true),
+            'otherPaymentOrders' => $otherOrderCtrl->index($request)->getData(true),
             'activeSubdomain' => SubdomainService::resolve($request),
             'currentUser' => $authUser ? $authService->formatUserPayload($authUser) : null,
         ];

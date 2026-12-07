@@ -327,7 +327,10 @@ class AuthService
             'telegramUsername' => $user->telegram_username,
             'hasTelegramLinked' => !empty($user->telegram_id),
             'allowedMetrics' => $user->allowed_metrics ?? ['deals', 'spend', 'total_slots', 'slots_published', 'slots_remaining', 'financial_metrics'],
-            'allowedPages' => $user->allowed_pages ?? ['projects', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'bulk_purchases', 'reports_feed', 'other_expenses'],
+            'allowedPages' => array_values(array_filter(
+                $user->allowed_pages ?? ['projects', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'reports_feed', 'other_expenses', 'other_payment_orders', 'financier_workspace'],
+                fn ($p) => $p !== 'bulk_purchases'
+            )),
             'allowedProjects' => $user->allowed_projects ?? [],
             'allowedSubdomains' => $user->allowed_subdomains ?? [],
             'createdAt' => $user->created_at ? $user->created_at->format('Y-m-d') : '',
@@ -361,5 +364,59 @@ class AuthService
 
         $proto = strtolower((string) $request->header('X-Forwarded-Proto', ''));
         return $proto === 'https';
+    }
+
+    /**
+     * Determine whether passwordless local-dev quick login is allowed for this request.
+     * Strictly restricted to APP_ENV=local and non-production local/LAN hosts.
+     */
+    public function isLocalQuickLoginEnabled(Request $request): bool
+    {
+        if (!app()->isLocal() || config('app.env') !== 'local') {
+            return false;
+        }
+
+        $host = strtolower(trim((string) $request->getHost()));
+        if ($host === '' || $host === 'tezi.uz' || str_ends_with($host, '.tezi.uz')) {
+            return false;
+        }
+
+        if (
+            in_array($host, ['localhost', '127.0.0.1', '::1', '0.0.0.0'], true)
+            || str_ends_with($host, '.test')
+            || str_ends_with($host, '.local')
+            || str_ends_with($host, '.localhost')
+        ) {
+            return true;
+        }
+
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+        }
+
+        return false;
+    }
+
+    /**
+     * Return a minimal list of users for local-dev quick login selection.
+     *
+     * @return array<int, array{id: string, name: string, email: string, role: string, roleLabel: string, telegramUsername: ?string}>
+     */
+    public function getLocalQuickLoginUsers(): array
+    {
+        return User::query()
+            ->orderByRaw("CASE WHEN role = 'super_admin' THEN 0 ELSE 1 END")
+            ->orderBy('id')
+            ->get(['id', 'name', 'email', 'role', 'telegram_username'])
+            ->map(fn (User $u) => [
+                'id' => (string) $u->id,
+                'name' => $u->name,
+                'email' => $u->email,
+                'role' => $u->role instanceof \App\Enums\UserRole ? $u->role->value : (string) $u->role,
+                'roleLabel' => $u->role instanceof \App\Enums\UserRole ? $u->role->label() : (string) $u->role,
+                'telegramUsername' => $u->telegram_username,
+            ])
+            ->values()
+            ->all();
     }
 }

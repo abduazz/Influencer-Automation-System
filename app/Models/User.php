@@ -134,6 +134,11 @@ class User extends Authenticatable implements FilamentUser
         return $this->role === UserRole::ProductManager;
     }
 
+    public function isFinancier(): bool
+    {
+        return $this->role === UserRole::Financier;
+    }
+
     /**
      * Check if user has permission to access a specific subdomain slug.
      */

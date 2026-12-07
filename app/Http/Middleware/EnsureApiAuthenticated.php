@@ -67,6 +67,10 @@ class EnsureApiAuthenticated
             return true;
         }
 
+        if ($method === 'POST' && $path === 'api/auth/local-login' && $this->authService->isLocalQuickLoginEnabled($request)) {
+            return true;
+        }
+
         // Guest blogger submission proof from cabinet (/c/{token})
         if ($method === 'POST' && $path === 'api/blogger-submissions') {
             return true;
@@ -74,6 +78,11 @@ class EnsureApiAuthenticated
 
         // Guest blogger payment requisites submission (/requisites/{token})
         if ($method === 'POST' && $path === 'api/blogger-requisites') {
+            return true;
+        }
+
+        // Public one-time payment form submission (?view=one-time-payment)
+        if ($method === 'POST' && $path === 'api/one-time-payments') {
             return true;
         }
 

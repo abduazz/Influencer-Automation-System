@@ -78,7 +78,7 @@ interface ReportsViewProps {
   bloggerRequisitesList?: BloggerRequisites[];
   onAddReport: (report: Omit<Report, 'id' | 'totalAmount' | 'paidAmount' | 'projectName'>) => Promise<Report | undefined>;
   lang: Language;
-  userRole?: 'super_admin' | 'pr_manager' | 'product_manager';
+  userRole?: 'super_admin' | 'pr_manager' | 'product_manager' | 'financier';
   isWebApp?: boolean;
   initialState?: {
     projectId?: string;
@@ -460,6 +460,9 @@ export default function ReportsView({
       if (initialState.paidSlotsCount !== undefined) setPaidSlotsCount(initialState.paidSlotsCount);
       if (initialState.pricePerSlot !== undefined && Number(initialState.pricePerSlot) > 0) {
         setPricePerSlot(initialState.pricePerSlot);
+      }
+      if (initialState.paymentType === 'other' && initialState.totalAmount !== undefined && Number(initialState.totalAmount) > 0) {
+        setOtherAmount(Number(initialState.totalAmount));
       }
       if (initialState.totalAmount !== undefined && Number(initialState.totalAmount) > 0) {
         setTotalAmount(initialState.totalAmount);

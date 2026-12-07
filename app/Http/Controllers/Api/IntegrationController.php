@@ -92,6 +92,9 @@ class IntegrationController extends Controller
             'subscribersUpdatedAt' => $integration->subscribers_updated_at ? $integration->subscribers_updated_at->toISOString() : null,
             'subscribersHistory' => $integration->subscribers_history ?? [],
             'requisites' => $integration->requisites,
+            'pendingReceipt' => $integration->kanban_stage === 'ready_for_payment'
+                ? Cache::get("tg_int_receipt:{$integration->id}")
+                : null,
             'createdAt' => $integration->created_at ? $integration->created_at->toISOString() : null,
             'updatedAt' => $integration->updated_at ? $integration->updated_at->toISOString() : null,
         ];
@@ -407,6 +410,7 @@ class IntegrationController extends Controller
             $updateData['subscribers_history'] = $request->subscribersHistory;
         }
 
+        $previousKanbanStage = $integration->kanban_stage;
         $oldBloggerName = $integration->blogger_name;
         $oldPlatform = $integration->platform;
         $oldProjectId = $integration->project_id;
@@ -482,6 +486,56 @@ class IntegrationController extends Controller
         $integration->refresh();
         $integration->syncWithReports();
         $integration->refresh();
+
+        $stageMoved = $previousKanbanStage !== $integration->kanban_stage;
+        if ($stageMoved && $integration->kanban_stage) {
+            $isPaymentReadyStage = $integration->kanban_stage === 'ready_for_payment';
+            if (!$isPaymentReadyStage && class_exists(\App\Models\KanbanColumn::class)) {
+                $col = \App\Models\KanbanColumn::where('id', $integration->kanban_stage)->first();
+                if ($col && preg_match('/получен.*реквизит|готов.*оплат/iu', (string) ($col->title ?? ''))) {
+                    $isPaymentReadyStage = true;
+                }
+            }
+
+            if ($isPaymentReadyStage) {
+                $reqs = is_array($integration->requisites) && !empty($integration->requisites['cardNumberOrIban'])
+                    ? $integration->requisites
+                    : null;
+                if (!$reqs) {
+                    $reqModel = \App\Models\BloggerRequisite::where('integration_id', $integration->id)->first();
+                    if ($reqModel && !empty($reqModel->card_number_or_iban)) {
+                        $reqs = [
+                            'taxStatus' => $reqModel->tax_status ?? 'card_transfer',
+                            'fullName' => $reqModel->full_name,
+                            'recipientName' => $reqModel->recipient_name ?: $reqModel->full_name,
+                            'cardNumberOrIban' => $reqModel->card_number_or_iban,
+                            'bankName' => $reqModel->bank_name,
+                            'bankInn' => $reqModel->bank_inn,
+                            'mfo' => $reqModel->mfo,
+                            'transitAccount' => $reqModel->transit_account,
+                            'pinflOrTin' => $reqModel->pinfl_or_tin,
+                            'passportSeriesNumber' => $reqModel->passport_series_number,
+                            'registrationAddress' => $reqModel->registration_address,
+                            'passportFrontScan' => $reqModel->passport_front_scan,
+                            'passportBackScan' => $reqModel->passport_back_scan,
+                            'phone' => $reqModel->phone,
+                            'telegramHandle' => $reqModel->telegram_handle,
+                        ];
+                    }
+                }
+
+                if ($reqs && Cache::add("tg_int_req_notified:{$integration->id}", true, 15)) {
+                    $freshIntegration = $integration->fresh('project');
+                    dispatch(function () use ($freshIntegration, $reqs) {
+                        try {
+                            TelegramService::sendRequisitesNotification($freshIntegration, $reqs);
+                        } catch (\Throwable $e) {
+                            Log::error('Failed to send Telegram requisites DM on stage move: ' . $e->getMessage());
+                        }
+                    })->afterResponse();
+                }
+            }
+        }
 
         \App\Services\ActivityLogger::integration('UPDATED', "Обновлена интеграция #{$integration->id} блогера '{$integration->blogger_name}' (этап: '{$integration->kanban_stage}', статус: '{$integration->status}')", [
             'integration_id' => $integration->id,
@@ -890,9 +944,10 @@ class IntegrationController extends Controller
             'tax_status' => $requisitesRecord['taxStatus'],
         ]);
 
+        Cache::put("tg_int_req_notified:{$integration->id}", true, 15);
         dispatch(function () use ($integration, $requisitesRecord) {
             try {
-                \App\Services\TelegramService::sendRequisitesNotification($integration, $requisitesRecord);
+                \App\Services\TelegramService::sendRequisitesNotification($integration->fresh('project'), $requisitesRecord);
             } catch (\Throwable $e) {
                 Log::error('Failed to send Telegram requisites notification: ' . $e->getMessage());
             }
@@ -1184,5 +1239,161 @@ class IntegrationController extends Controller
                 'data' => $sub->data ?? [],
             ] : null,
         ]);
+    }
+
+    public function pay(Request $request, Integration $integration)
+    {
+        $validated = $request->validate([
+            'receipt' => 'nullable|string',
+            'date' => 'nullable|date',
+            'comments' => 'nullable|string|max:2000',
+            'lang' => 'nullable|string|in:ru,uz,en',
+        ]);
+
+        $authUser = app(\App\Services\AuthService::class)->resolveUserFromRequest($request);
+        $actorName = $authUser ? ($authUser->name ?: $authUser->email) : 'Financier';
+
+        $rawIncoming = isset($validated['receipt']) ? trim((string) $validated['receipt']) : '';
+        if ($rawIncoming !== '' && OtherPaymentOrderController::normalizeImageReceipt($rawIncoming) === null) {
+            return response()->json([
+                'message' => 'Допускаются только изображения чеков (JPG, PNG, WebP).',
+            ], 422);
+        }
+
+        $cachedReceipt = Cache::get("tg_int_receipt:{$integration->id}");
+        $receipt = ($rawIncoming !== '' ? OtherPaymentOrderController::normalizeImageReceipt($rawIncoming) : null)
+            ?: (is_string($cachedReceipt) ? OtherPaymentOrderController::normalizeImageReceipt($cachedReceipt) : null);
+
+        if (!$receipt) {
+            return response()->json([
+                'message' => 'Обязательно прикрепите фото чека для подтверждения оплаты.',
+            ], 422);
+        }
+
+        if (TelegramService::getIntegrationAmountDue($integration) <= 0) {
+            return response()->json([
+                'message' => 'У этой сделки не указана сумма к оплате. Задайте бюджет интеграции перед проведением оплаты.',
+            ], 422);
+        }
+
+        $result = self::completePaidIntegration($integration, $receipt, $actorName, [
+            'date' => $validated['date'] ?? null,
+            'comments' => $validated['comments'] ?? null,
+            'lang' => $validated['lang'] ?? 'ru',
+        ]);
+
+        Cache::forget("tg_int_receipt:{$integration->id}");
+
+        return response()->json([
+            'integration' => $this->formatIntegration($result['integration']),
+            'report' => app(OtherPaymentOrderController::class)->formatReportItem($result['report']),
+        ]);
+    }
+
+    /**
+     * Complete a Kanban integration payout with a verified receipt photo:
+     * creates a Report (full or remaining), syncs Integration amounts/stage -> paid_in_progress,
+     * and notifies Financiers & creator via bot DM (never into groups).
+     *
+     * @return array{integration: Integration, report: Report}
+     */
+    public static function completePaidIntegration(
+        Integration $integration,
+        string $receipt,
+        string $actorName,
+        array $options = []
+    ): array {
+        $integration->loadMissing('project');
+
+        $total = (float) ($integration->total_amount ?? 0);
+        $slotsCount = max(1, (int) ($integration->slots_count ?? 1));
+        if ($total <= 0) {
+            $total = (float) ($integration->price_per_slot ?? 0) * $slotsCount;
+        }
+        $alreadyPaid = (float) ($integration->paid_amount ?? 0);
+        $paidSlotsBefore = max(0, (int) ($integration->paid_slots_count ?? 0));
+
+        $isRemaining = ($alreadyPaid > 0 && $total > $alreadyPaid);
+        $paymentType = $isRemaining ? 'remaining' : 'full';
+        $amountDue = $isRemaining ? max(0, $total - $alreadyPaid) : $total;
+        $paySlotsNow = $isRemaining ? max(1, $slotsCount - $paidSlotsBefore) : $slotsCount;
+        $pricePerSlot = (float) ($integration->price_per_slot ?: ($slotsCount > 0 ? round($total / $slotsCount, 2) : $amountDue));
+
+        $autoPurpose = TelegramService::buildIntegrationPaymentPurpose($integration);
+        $reqs = is_array($integration->requisites) ? $integration->requisites : [];
+        if (empty($reqs)) {
+            $reqModel = \App\Models\BloggerRequisite::where('integration_id', $integration->id)->first();
+            if ($reqModel) {
+                $reqs = [
+                    'recipientName' => $reqModel->recipient_name ?: $reqModel->full_name,
+                    'fullName' => $reqModel->full_name,
+                    'cardNumberOrIban' => $reqModel->card_number_or_iban,
+                ];
+            }
+        }
+        $recipient = trim((string) ($reqs['recipientName'] ?? $reqs['fullName'] ?? $integration->blogger_name ?? ''));
+        $card = trim((string) ($reqs['cardNumberOrIban'] ?? ''));
+        $extraComment = !empty($options['comments']) ? trim((string) $options['comments']) : '';
+
+        $commentParts = array_filter([
+            "Цель: {$autoPurpose}",
+            $recipient !== '' ? "Кому: {$recipient}" : null,
+            $card !== '' ? "Карта/счёт: {$card}" : null,
+            $extraComment !== '' ? $extraComment : null,
+        ]);
+
+        $report = Report::create([
+            'payment_type' => $paymentType,
+            'date' => !empty($options['date']) ? $options['date'] : now()->format('Y-m-d'),
+            'project_id' => $integration->project_id,
+            'destination' => $integration->referral_link ?: null,
+            'channel_blogger' => $integration->blogger_name,
+            'blogger_page_link' => $integration->blogger_page_link,
+            'platform' => $integration->platform,
+            'slots_count' => $isRemaining ? 0 : $slotsCount,
+            'paid_slots_count' => $paySlotsNow,
+            'price_per_slot' => $pricePerSlot,
+            'total_amount' => $amountDue,
+            'paid_amount' => $amountDue,
+            'comments' => implode(' | ', $commentParts),
+            'slots_config' => $integration->slots_config,
+            'receipt' => $receipt,
+            'created_by' => $actorName,
+        ]);
+        $report->load('project');
+
+        $integration->syncWithReports();
+        $integration->refresh();
+        if (empty($integration->kanban_stage) || in_array($integration->kanban_stage, ['wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'], true)) {
+            $integration->kanban_stage = 'paid_in_progress';
+        }
+        $integration->status = 'active';
+        $integration->saveQuietly();
+        $integration->load('project');
+
+        TelegramService::dispatchCompletedReportDelivery($report, $receipt, (string) ($options['lang'] ?? 'ru'), $actorName);
+
+        try {
+            TelegramService::clearTargetNotificationKeyboards('integration', (int) $integration->id);
+            TelegramService::sendIntegrationPaidNotification($integration, $report, $actorName);
+        } catch (\Throwable $e) {
+            Log::warning('Failed to send integration paid DM: ' . $e->getMessage());
+        }
+
+        \App\Services\ActivityLogger::report(
+            'INTEGRATION_PAID',
+            "Оплачена интеграция #INT-{$integration->id} ({$integration->blogger_name}, {$amountDue}, {$actorName})",
+            [
+                'integration_id' => $integration->id,
+                'report_id' => $report->id,
+                'amount' => $amountDue,
+                'actor' => $actorName,
+            ]
+        );
+
+        return [
+            'integration' => $integration,
+            'report' => $report,
+        ];
     }
 }

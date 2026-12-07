@@ -16,7 +16,6 @@ import TimelineView, { SlotScheduleUpdatePayload } from './components/TimelineVi
 import BloggersView from './components/BloggersView';
 import ReportsView from './components/ReportsView';
 import ReportsFeedView from './components/ReportsFeedView';
-import BulkPurchasesView from './components/BulkPurchasesView';
 import BloggerCabinetView from './components/BloggerCabinetView';
 import AccessManagementView from './components/AccessManagementView';
 import LogsView from './components/LogsView';
@@ -25,7 +24,10 @@ import CodeViewer from './components/CodeViewer';
 import KanbanView from './components/KanbanView';
 import BloggerRequisitesView from './components/BloggerRequisitesView';
 import BloggerRequisitesDirectoryView from './components/BloggerRequisitesDirectoryView';
-import { KanbanStage, BloggerRequisites, KanbanColumn, INITIAL_KANBAN_COLUMNS } from './data/mockData';
+import OneTimePaymentView from './components/OneTimePaymentView';
+import OtherPaymentOrdersView from './components/OtherPaymentOrdersView';
+import FinancierWorkspaceView from './components/FinancierWorkspaceView';
+import { KanbanStage, BloggerRequisites, KanbanColumn, INITIAL_KANBAN_COLUMNS, OneTimePayment, OtherPaymentOrder } from './data/mockData';
 import { Language, translations } from './translations';
 import {
   fetchAllowedUsers,
@@ -47,7 +49,6 @@ import {
   deleteReport,
   fetchSubmissions,
   createSubmission,
-  fetchBulkPurchases,
   fetchKanbanColumns,
   saveKanbanColumns,
   clearKanbanStageApi,
@@ -67,11 +68,21 @@ import {
   deleteSubdomain,
   moveProjectSubdomain,
   fetchAuthMe,
+  LocalDevUser,
   migrateLegacySession,
   logoutApi,
   loginWithTelegramWebApp,
   setStoredAuthToken,
   setUnauthorizedHandler,
+  fetchOneTimePayments,
+  createOneTimePayment,
+  updateOneTimePaymentStatus,
+  fetchOtherPaymentOrders,
+  createOtherPaymentOrder,
+  updateOtherPaymentOrder,
+  deleteOtherPaymentOrder,
+  payOtherPaymentOrder,
+  payIntegration,
 } from './services/api';
 
 import {
@@ -80,12 +91,11 @@ import {
   Report,
   BloggerSubmission,
   AllowedUser,
-  BulkPurchase,
   SubdomainItem,
   INITIAL_ALLOWED_USERS
 } from './data/mockData';
 
-import { Info, HelpCircle, RefreshCw, Layers, FolderKanban, Kanban, FilePlus, FileText, UserSquare2, Shield, Terminal, LogOut, Users, Receipt, CheckCircle2, AlertCircle, X, ScrollText, CalendarClock, Loader2 } from 'lucide-react';
+import { Info, HelpCircle, RefreshCw, FolderKanban, Kanban, FilePlus, FileText, UserSquare2, Shield, Terminal, LogOut, Users, Receipt, CheckCircle2, AlertCircle, X, ScrollText, CalendarClock, Loader2, Banknote, Wallet } from 'lucide-react';
 
 function extractTelegramWebAppInitData(): string | null {
   if (typeof window === 'undefined') return null;
@@ -151,6 +161,8 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<AllowedUser | null>(() => initialBootstrap?.currentUser || null);
   const [authChecked, setAuthChecked] = useState<boolean>(() => Boolean(initialBootstrap?.currentUser));
   const [authError, setAuthError] = useState<string | null>(null);
+  const [localLoginEnabled, setLocalLoginEnabled] = useState<boolean | null>(null);
+  const [localUsers, setLocalUsers] = useState<LocalDevUser[]>([]);
 
   const currentUserEmail = currentUser?.email ?? null;
   const currentUserRole = currentUser?.role ?? null;
@@ -178,7 +190,7 @@ export default function App() {
   };
 
   // Navigation Tabs State & Types
-  type AppTab = 'projects' | 'timeline' | 'kanban' | 'requisites_directory' | 'bloggers' | 'reports' | 'bulk_purchases' | 'reports_feed' | 'other_expenses' | 'blogger' | 'code' | 'access' | 'logs' | 'requisites';
+  type AppTab = 'projects' | 'timeline' | 'kanban' | 'requisites_directory' | 'bloggers' | 'reports' | 'reports_feed' | 'other_expenses' | 'other_payment_orders' | 'financier_workspace' | 'blogger' | 'code' | 'access' | 'logs' | 'requisites';
 
   const ALL_VALID_TABS: AppTab[] = [
     'projects',
@@ -187,9 +199,10 @@ export default function App() {
     'requisites_directory',
     'bloggers',
     'reports',
-    'bulk_purchases',
     'reports_feed',
     'other_expenses',
+    'other_payment_orders',
+    'financier_workspace',
     'blogger',
     'code',
     'access',
@@ -233,6 +246,9 @@ export default function App() {
     if (pageParam === 'timeline') {
       return 'timeline';
     }
+    if (pageParam === 'one_time_payment' || pageParam === 'payment_orders') {
+      return 'other_payment_orders';
+    }
     if (pageParam && ALL_VALID_TABS.includes(pageParam as AppTab)) {
       return pageParam as AppTab;
     }
@@ -244,15 +260,21 @@ export default function App() {
     if (cachedTab && ALL_VALID_TABS.includes(cachedTab)) {
       return cachedTab;
     }
+    if (initialBootstrap?.currentUser?.role === 'financier') {
+      return 'financier_workspace';
+    }
     return 'projects';
   };
 
   const [activeTab, setActiveTab] = useState<AppTab>(getInitialActiveTab);
   const isTimelineSubdomain = activeTab === 'timeline' || isTimelineSubdomainHost();
-  const [bloggerRequisitesList, setBloggerRequisitesList] = useState<BloggerRequisites[]>([]);
+  const [bloggerRequisitesList, setBloggerRequisitesList] = useState<BloggerRequisites[]>(() => initialBootstrap?.bloggerRequisites || []);
+  const [oneTimePayments, setOneTimePayments] = useState<OneTimePayment[]>(() => initialBootstrap?.oneTimePayments || []);
+  const [otherPaymentOrders, setOtherPaymentOrders] = useState<OtherPaymentOrder[]>(() => initialBootstrap?.otherPaymentOrders || []);
   const [activeRequisitesToken, setActiveRequisitesToken] = useState<string | undefined>(undefined);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
   const [isTelegramWebApp, setIsTelegramWebApp] = useState<boolean>(() => detectTelegramWebApp());
+  const [pendingOrderIdForReport, setPendingOrderIdForReport] = useState<string | null>(null);
   const [reportsInitialState, setReportsInitialState] = useState<{
     projectId?: string;
     bloggerName?: string;
@@ -273,6 +295,13 @@ export default function App() {
   const isRequisitesRoute = (new URLSearchParams(window.location.search).get('view') === 'requisites' ||
     window.location.pathname.startsWith('/requisites'));
   const requisitesToken = new URLSearchParams(window.location.search).get('token') || undefined;
+
+  // Check if current URL route is for standalone One-Time Payment form
+  const isOneTimePaymentRoute = typeof window !== 'undefined' && (
+    new URLSearchParams(window.location.search).get('view') === 'one-time-payment' ||
+    new URLSearchParams(window.location.search).get('view') === 'one_time_payment' ||
+    window.location.pathname.startsWith('/one-time-payment')
+  );
 
 
   const handleAddUser = async (
@@ -326,7 +355,15 @@ export default function App() {
     setCurrentUser(user);
     setAuthChecked(true);
     setAuthError(null);
-    setActiveTab(isTimelineSubdomainHost() ? 'timeline' : (isTelegramWebApp ? 'reports' : 'projects'));
+    const initialTabForUser =
+      isTimelineSubdomainHost()
+        ? 'timeline'
+        : isTelegramWebApp
+          ? 'reports'
+          : user.role === 'financier'
+            ? (user.allowedPages?.includes('financier_workspace') || !user.allowedPages ? 'financier_workspace' : (user.allowedPages[0] as AppTab))
+            : 'projects';
+    setActiveTab(initialTabForUser);
 
     // Immediately fetch full dataset for the authenticated user session
     try {
@@ -339,9 +376,10 @@ export default function App() {
       if (data.integrations) setIntegrations(data.integrations);
       if (data.reports) setReports(data.reports);
       if (data.submissions) setSubmissions(data.submissions);
-      if (data.bulkPurchases) setBulkPurchases(data.bulkPurchases);
       if (data.kanbanColumns && data.kanbanColumns.length > 0) setKanbanColumns(data.kanbanColumns);
       if (data.bloggerRequisites) setBloggerRequisitesList(data.bloggerRequisites);
+      if (data.oneTimePayments) setOneTimePayments(data.oneTimePayments);
+      if (data.otherPaymentOrders) setOtherPaymentOrders(data.otherPaymentOrders);
       if (data.currentUser) setCurrentUser(data.currentUser);
       saveBootstrapCache(data);
     } catch (err) {
@@ -409,7 +447,6 @@ export default function App() {
   const [integrations, setIntegrations] = useState<Integration[]>(() => initialBootstrap?.integrations || []);
   const [reports, setReports] = useState<Report[]>(() => initialBootstrap?.reports || []);
   const [submissions, setSubmissions] = useState<BloggerSubmission[]>(() => initialBootstrap?.submissions || []);
-  const [bulkPurchases, setBulkPurchases] = useState<BulkPurchase[]>(() => initialBootstrap?.bulkPurchases || []);
   const [kanbanColumns, setKanbanColumns] = useState<KanbanColumn[]>(() =>
     initialBootstrap?.kanbanColumns && initialBootstrap.kanbanColumns.length > 0
       ? initialBootstrap.kanbanColumns
@@ -465,27 +502,30 @@ export default function App() {
       if (data.subdomains) setSubdomains(data.subdomains);
       if (data.integrations) setIntegrations(data.integrations);
       if (data.reports) setReports(data.reports);
-      if (data.bulkPurchases) setBulkPurchases(data.bulkPurchases);
       if (data.kanbanColumns && data.kanbanColumns.length > 0) setKanbanColumns(data.kanbanColumns);
       if (data.bloggerRequisites) setBloggerRequisitesList(data.bloggerRequisites);
+      if (data.oneTimePayments) setOneTimePayments(data.oneTimePayments);
+      if (data.otherPaymentOrders) setOtherPaymentOrders(data.otherPaymentOrders);
       saveBootstrapCache(data);
     } catch (err) {
       console.warn("Bootstrap refresh failed, falling back to parallel fetch:", err);
       try {
-        const [projs, ints, reps, bulks, cols, reqs] = await Promise.all([
+        const [projs, ints, reps, cols, reqs, otps, opOrders] = await Promise.all([
           fetchProjects(),
           fetchIntegrations(),
           fetchReports(),
-          fetchBulkPurchases(),
           fetchKanbanColumns(),
           fetchBloggerRequisites(),
+          fetchOneTimePayments().catch(() => []),
+          fetchOtherPaymentOrders().catch(() => []),
         ]);
         setProjects(projs);
         setIntegrations(ints);
         setReports(reps);
-        setBulkPurchases(bulks);
         if (cols && cols.length > 0) setKanbanColumns(cols);
         if (reqs) setBloggerRequisitesList(reqs);
+        if (otps) setOneTimePayments(otps);
+        if (opOrders) setOtherPaymentOrders(opOrders);
       } catch (fallbackErr) {
         console.error("Failed to refresh data", fallbackErr);
       }
@@ -501,8 +541,8 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const isDirectCabinet = window.location.pathname.startsWith('/c/') || params.get('cabinet') === 'true';
 
-      // 1. Skip auth check for guest blogger cabinet / requisites routes
-      if (isDirectCabinet || isRequisitesRoute) {
+      // 1. Skip auth check for guest blogger cabinet / requisites / one-time payment routes
+      if (isDirectCabinet || isRequisitesRoute || isOneTimePaymentRoute) {
         if (!cancelled) setAuthChecked(true);
         return;
       }
@@ -547,6 +587,9 @@ export default function App() {
             return;
           }
 
+          setLocalLoginEnabled(Boolean(me.localLoginEnabled));
+          setLocalUsers(me.localUsers || []);
+
           // Fallback: if browser only had localStorage ff_user_email from before deploy, migrate seamlessly
           const legacyEmail = localStorage.getItem('ff_user_email');
           if (legacyEmail) {
@@ -583,11 +626,37 @@ export default function App() {
     };
   }, []);
 
+  // Refresh local-dev quick-login metadata if user logs out after an SSR-preloaded session
+  useEffect(() => {
+    if (!authChecked || currentUser || isBloggerCabinetRoute || isRequisitesRoute || isOneTimePaymentRoute || localLoginEnabled !== null) {
+      return;
+    }
+    let cancelled = false;
+    fetchAuthMe()
+      .then((me) => {
+        if (!cancelled && !me.authenticated) {
+          setLocalLoginEnabled(Boolean(me.localLoginEnabled));
+          setLocalUsers(me.localUsers || []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authChecked, currentUser, isBloggerCabinetRoute, isRequisitesRoute, isOneTimePaymentRoute, localLoginEnabled]);
+
   // Load all data from server ONLY when authenticated or on guest token routes
   useEffect(() => {
     let cancelled = false;
 
     async function loadData() {
+      if (isOneTimePaymentRoute) {
+        if (!cancelled) {
+          setAllowedUsersLoading(false);
+          setLoading(false);
+        }
+        return;
+      }
       const isDirectCabinetTokenRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/c/');
       if ((isBloggerCabinetRoute || isDirectCabinetTokenRoute || isRequisitesRoute) && (integrations.length > 0 || (initialBootstrap as any)?.cabinetNotFound)) {
         if (!cancelled) {
@@ -613,25 +682,27 @@ export default function App() {
           if (data.integrations) setIntegrations(data.integrations);
           if (data.reports) setReports(data.reports);
           if (data.submissions) setSubmissions(data.submissions);
-          if (data.bulkPurchases) setBulkPurchases(data.bulkPurchases);
           if (data.kanbanColumns && data.kanbanColumns.length > 0) setKanbanColumns(data.kanbanColumns);
           if (data.bloggerRequisites) setBloggerRequisitesList(data.bloggerRequisites);
+          if (data.oneTimePayments) setOneTimePayments(data.oneTimePayments);
+          if (data.otherPaymentOrders) setOtherPaymentOrders(data.otherPaymentOrders);
           if (data.currentUser) setCurrentUser(data.currentUser);
           saveBootstrapCache(data);
         }
       } catch (bootstrapErr) {
         console.warn("Bootstrap endpoint failed, falling back to parallel fetch:", bootstrapErr);
         try {
-          const [users, projs, ints, reps, subs, bulks, cols, reqs, sdomains] = await Promise.all([
+          const [users, projs, ints, reps, subs, cols, reqs, sdomains, otps, opOrders] = await Promise.all([
             fetchAllowedUsers(),
             fetchProjects(),
             fetchIntegrations(),
             fetchReports(),
             fetchSubmissions(),
-            fetchBulkPurchases(),
             fetchKanbanColumns(),
             fetchBloggerRequisites(),
             fetchSubdomains(),
+            fetchOneTimePayments().catch(() => []),
+            fetchOtherPaymentOrders().catch(() => []),
           ]);
 
           if (!cancelled) {
@@ -642,9 +713,10 @@ export default function App() {
             setIntegrations(ints);
             setReports(reps);
             setSubmissions(subs);
-            setBulkPurchases(bulks);
             if (cols && cols.length > 0) setKanbanColumns(cols);
             if (reqs) setBloggerRequisitesList(reqs);
+            if (otps) setOneTimePayments(otps);
+            if (opOrders) setOtherPaymentOrders(opOrders);
           }
         } catch (err) {
           console.error("Failed to load backend data", err);
@@ -673,13 +745,14 @@ export default function App() {
         integrations,
         reports,
         submissions,
-        bulkPurchases,
         kanbanColumns,
         bloggerRequisites: bloggerRequisitesList,
+        oneTimePayments,
+        otherPaymentOrders,
         currentUser,
       });
     }
-  }, [currentUser, projects, integrations, reports, submissions, bulkPurchases, kanbanColumns, bloggerRequisitesList, allowedUsers]);
+  }, [currentUser, projects, integrations, reports, submissions, kanbanColumns, bloggerRequisitesList, oneTimePayments, otherPaymentOrders, allowedUsers]);
 
   // State manipulation handlers
   const handleAddProject = async (newProj: Omit<Project, 'id' | 'createdAt'>) => {
@@ -839,6 +912,24 @@ export default function App() {
       createdBy: newRep.createdBy || currentUserName || currentUserEmail || undefined,
     }, currentUserEmail || undefined);
     setReports((prev) => [report, ...prev]);
+
+    if (pendingOrderIdForReport && report?.id && newRep.paymentType === 'other') {
+      const targetOrderId = pendingOrderIdForReport;
+      setPendingOrderIdForReport(null);
+      try {
+        const updatedOrder = await updateOtherPaymentOrder(targetOrderId, {
+          status: 'paid',
+          reportId: report.id,
+          lang,
+        });
+        setOtherPaymentOrders((prev) =>
+          prev.map((o) => (String(o.id) === String(targetOrderId) ? updatedOrder : o))
+        );
+      } catch (linkErr) {
+        console.warn('Failed to link report to payment order:', linkErr);
+      }
+    }
+
     const ints = await fetchIntegrations();
     setIntegrations(ints);
     return report;
@@ -1135,6 +1226,39 @@ export default function App() {
     }
   };
 
+  const handlePayOtherPaymentOrder = async (
+    id: string,
+    payload: {
+      receipt?: string | null;
+      date?: string;
+      projectId?: string | null;
+      comments?: string | null;
+      createExpenseReport?: boolean;
+      lang?: string;
+    }
+  ) => {
+    const res = await payOtherPaymentOrder(id, payload);
+    if (res.order) {
+      setOtherPaymentOrders((prev) => prev.map((o) => (String(o.id) === String(id) ? res.order : o)));
+      if (res.order.oneTimePaymentId) {
+        setOneTimePayments((prev) =>
+          prev.map((p) =>
+            String(p.id) === String(res.order.oneTimePaymentId) ? { ...p, status: 'paid' } : p
+          )
+        );
+      }
+    }
+    if (res.report) {
+      setReports((prev) => [res.report!, ...prev.filter((r) => String(r.id) !== String(res.report!.id))]);
+    }
+    showToast(
+      res.report
+        ? (lang === 'ru' ? 'Оплата подтверждена и проведена в расходы!' : 'To‘lov tasdiqlandi va xarajatlarga kiritildi!')
+        : (lang === 'ru' ? 'Оплата подтверждена!' : 'To‘lov tasdiqlandi!')
+    );
+    return res;
+  };
+
   // URL Simulator router check
   // Watcher listening for simulated link-clicks (e.g. "?cabinet=true")
   // Watcher listening for URL search parameters to route between tabs
@@ -1206,6 +1330,8 @@ export default function App() {
       } else if (page === 'timeline') {
         setActiveTab('timeline');
         return;
+      } else if (page === 'payment_orders') {
+        setActiveTab('other_payment_orders');
       } else if (page && ALL_VALID_TABS.includes(page as any)) {
         setActiveTab(page as any);
       } else if (isTg) {
@@ -1238,7 +1364,7 @@ export default function App() {
 
   // Update browser URL query string whenever activeTab changes
   useEffect(() => {
-    if (!authChecked || !currentUser || isBloggerCabinetRoute || isRequisitesRoute || isTimelineSubdomain) return;
+    if (!authChecked || !currentUser || isBloggerCabinetRoute || isRequisitesRoute || isOneTimePaymentRoute || isTimelineSubdomain) return;
 
     // Persist active tab to localStorage for instant restoration on tab refresh
     localStorage.setItem('tezi_active_tab', activeTab);
@@ -1262,10 +1388,10 @@ export default function App() {
         window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}${hashSuffix}`);
       }
     }
-  }, [activeTab, authChecked, currentUser, isBloggerCabinetRoute, isRequisitesRoute, isTimelineSubdomain]);
+  }, [activeTab, authChecked, currentUser, isBloggerCabinetRoute, isRequisitesRoute, isOneTimePaymentRoute, isTimelineSubdomain]);
 
   // Resolve allowed pages and projects for the active user
-  const allowedPages = activeUser?.allowedPages || ['projects', 'timeline', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'bulk_purchases', 'reports_feed', 'other_expenses'];
+  const allowedPages = (activeUser?.allowedPages || ['projects', 'timeline', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'reports_feed', 'other_expenses', 'other_payment_orders', 'financier_workspace']).filter(p => p !== 'bulk_purchases');
   const userAllowedProjects = activeUser?.allowedProjects;
 
   const accessibleProjects = (currentUserRole === 'super_admin' || !userAllowedProjects || userAllowedProjects.length === 0)
@@ -1274,33 +1400,49 @@ export default function App() {
 
   const hasPageAccess = (pageKey: string) => {
     if (currentUserRole === 'super_admin') return true;
+    if (currentUserRole === 'financier') {
+      if (pageKey === 'financier_workspace' || pageKey === 'other_payment_orders') return true;
+      return (allowedPages || ['financier_workspace', 'other_payment_orders', 'requisites_directory', 'reports', 'reports_feed', 'other_expenses']).includes(pageKey);
+    }
     if (pageKey === 'timeline') return true;
     if (currentUserRole === 'executive') {
       const execPages = allowedPages || ['projects', 'timeline', 'reports_feed'];
       return execPages.includes(pageKey);
     }
-    if (pageKey === 'bulk_purchases' || pageKey === 'bloggers' || pageKey === 'kanban' || pageKey === 'requisites_directory') return true;
+    if (pageKey === 'bloggers' || pageKey === 'kanban' || pageKey === 'requisites_directory') return true;
+    if (pageKey === 'other_payment_orders') {
+      return allowedPages.includes(pageKey) || allowedPages.includes('reports') || allowedPages.includes('other_expenses') || allowedPages.includes('projects');
+    }
     return allowedPages.includes(pageKey);
   };
 
   // Enforce page-level access control: redirect user to their first allowed page if active tab is forbidden
   useEffect(() => {
-    if (isBloggerCabinetRoute || isRequisitesRoute) return;
+    if (isBloggerCabinetRoute || isRequisitesRoute || isOneTimePaymentRoute) return;
     if (allowedUsersLoading) return; // Do not redirect while user permissions are still loading
     if (!currentUserRole || currentUserRole === 'super_admin') return;
 
-    const isAllowedTab = (activeTab === 'timeline' || activeTab === 'bulk_purchases' || activeTab === 'bloggers' || activeTab === 'kanban' || activeTab === 'requisites_directory') ? true : allowedPages.includes(activeTab);
+    const isAllowedTab =
+      currentUserRole === 'financier'
+        ? hasPageAccess(activeTab)
+        : (activeTab === 'timeline' || activeTab === 'bloggers' || activeTab === 'kanban' || activeTab === 'requisites_directory')
+          ? true
+          : activeTab === 'other_payment_orders'
+            ? hasPageAccess(activeTab)
+            : allowedPages.includes(activeTab);
     const isSystemTab = ['access', 'logs', 'blogger'].includes(activeTab);
 
     if (!isAllowedTab && !isSystemTab) {
-      if (allowedPages.length > 0) {
+      if (currentUserRole === 'financier') {
+        setActiveTab('financier_workspace');
+      } else if (allowedPages.length > 0) {
         setActiveTab(allowedPages[0] as any);
       }
     }
-  }, [activeTab, allowedPages, currentUserRole, isBloggerCabinetRoute, isRequisitesRoute, allowedUsersLoading]);
+  }, [activeTab, allowedPages, currentUserRole, isBloggerCabinetRoute, isRequisitesRoute, isOneTimePaymentRoute, allowedUsersLoading]);
 
   // Auth verification splash while resolving invite link / Telegram Mini App / session
-  if (!isBloggerCabinetRoute && !isRequisitesRoute && !authChecked) {
+  if (!isBloggerCabinetRoute && !isRequisitesRoute && !isOneTimePaymentRoute && !authChecked) {
     return (
       <div className="min-h-screen w-full flex flex-col justify-center items-center bg-neutral-50 text-neutral-700 gap-3 antialiased font-sans">
         <Loader2 className="w-7 h-7 animate-spin text-black" />
@@ -1311,22 +1453,24 @@ export default function App() {
     );
   }
 
-  // White-list Gate (bypass if it's the guest blogger cabinet or requisites form page)
-  if (!isBloggerCabinetRoute && !isRequisitesRoute && (!currentUserEmail || !currentUserRole || !currentUser)) {
+  // White-list Gate (bypass if it's the guest blogger cabinet, requisites form, or one-time payment form)
+  if (!isBloggerCabinetRoute && !isRequisitesRoute && !isOneTimePaymentRoute && (!currentUserEmail || !currentUserRole || !currentUser)) {
     return (
       <LoginView
         onLoginSuccess={handleLoginSuccess}
         lang={lang}
         setLang={handleSetLang}
         initialError={authError}
+        localLoginEnabled={Boolean(localLoginEnabled)}
+        localUsers={localUsers}
       />
     );
   }
 
   return (
     <div className={`flex bg-neutral-50 min-h-screen text-neutral-900 antialiased font-sans ${isSidebarCollapsed ? 'sidebar-collapsed' : ''} ${isTelegramWebApp ? 'telegram-webapp-view' : ''}`}>
-      {/* Dynamic Navigation Rail Sidebar (Hidden on standalone Timeline subdomain) */}
-      {!isTelegramWebApp && !isBloggerCabinetRoute && !isRequisitesRoute && !isTimelineSubdomain && (
+      {/* Dynamic Navigation Rail Sidebar (Hidden on standalone routes) */}
+      {!isTelegramWebApp && !isBloggerCabinetRoute && !isRequisitesRoute && !isOneTimePaymentRoute && !isTimelineSubdomain && (
         <Sidebar
           isCollapsed={isSidebarCollapsed}
           setIsCollapsed={setIsSidebarCollapsed}
@@ -1344,8 +1488,8 @@ export default function App() {
         />
       )}
 
-      {/* Mobile Top Header (Hidden on standalone Timeline subdomain) */}
-      {!isBloggerCabinetRoute && !isRequisitesRoute && !isTimelineSubdomain && (
+      {/* Mobile Top Header (Hidden on standalone routes) */}
+      {!isBloggerCabinetRoute && !isRequisitesRoute && !isOneTimePaymentRoute && !isTimelineSubdomain && (
         <header className="fixed top-0 left-0 right-0 bg-white/95 border-b border-neutral-200/85 h-14 flex items-center justify-between px-4 z-50 md:hidden shadow-sm backdrop-blur-md">
           <div className="flex items-center gap-2">
             <span className="font-black text-xs tracking-wider uppercase text-neutral-800">
@@ -1386,7 +1530,7 @@ export default function App() {
         ? 'min-h-screen w-full p-2.5 sm:p-4 lg:px-6 lg:py-4'
         : activeTab === 'kanban'
           ? 'h-screen overflow-hidden flex flex-col p-2 md:p-3 pt-16 md:pt-2.5 pb-20 md:pb-2'
-          : activeTab === 'projects'
+          : (activeTab === 'projects' || activeTab === 'reports_feed' || activeTab === 'other_expenses' || activeTab === 'financier_workspace' || activeTab === 'other_payment_orders')
             ? 'overflow-y-auto h-screen relative pt-16 p-3 sm:p-4 md:p-5 lg:px-6 lg:py-4 pb-28 md:pt-4'
             : 'overflow-y-auto h-screen relative pt-16 p-4 pb-28 md:p-8 lg:p-12 md:pt-8'
         }`}>
@@ -1417,7 +1561,6 @@ export default function App() {
             projects={accessibleProjects.length > 0 ? accessibleProjects : allProjects}
             integrations={integrations}
             submissions={submissions}
-            bulkPurchases={bulkPurchases}
             reports={reports}
             allowedUsers={allowedUsers}
             currentUserName={currentUserName}
@@ -1453,6 +1596,19 @@ export default function App() {
                 monthlyLimit,
                 p?.subdomain
               );
+            }}
+          />
+        ) : isOneTimePaymentRoute ? (
+          <OneTimePaymentView
+            lang={lang}
+            setLang={handleSetLang}
+            isStandalone={true}
+            onSubmit={async (payload) => {
+              const res = await createOneTimePayment(payload);
+              if (res?.payment) {
+                setOneTimePayments((prev) => [res.payment, ...prev]);
+                return res.payment;
+              }
             }}
           />
         ) : isRequisitesRoute || activeTab === 'requisites' ? (
@@ -1537,7 +1693,6 @@ export default function App() {
                   integrations={integrations}
                   submissions={submissions}
                   reports={reports}
-                  bulkPurchases={bulkPurchases}
                   onAddProject={handleAddProject}
                   onEditProject={handleEditProject}
                   onDeleteProject={handleDeleteProject}
@@ -1602,17 +1757,6 @@ export default function App() {
                 isWebApp={isTelegramWebApp}
                 initialState={reportsInitialState}
                 onClearInitialState={() => setReportsInitialState(null)}
-              />
-            )}
-
-            {activeTab === 'bulk_purchases' && currentUserRole !== 'executive' && (
-              <BulkPurchasesView
-                projects={projects}
-                bulkPurchases={bulkPurchases}
-                onRefreshData={handleRefreshAllData}
-                lang={lang}
-                userEmail={currentUserEmail || undefined}
-                userRole={currentUserRole}
               />
             )}
 
@@ -1712,6 +1856,125 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'financier_workspace' && (
+              <FinancierWorkspaceView
+                orders={otherPaymentOrders}
+                oneTimePayments={oneTimePayments}
+                integrations={integrations}
+                projects={accessibleProjects}
+                reports={reports}
+                bloggerRequisitesList={bloggerRequisitesList}
+                lang={lang}
+                onPayOrder={handlePayOtherPaymentOrder}
+                onPayIntegration={async (id, payload) => {
+                  const res = await payIntegration(id, payload);
+                  if (res.integration) {
+                    setIntegrations((prev) =>
+                      prev.map((item) => (String(item.id) === String(id) ? { ...item, ...res.integration } : item))
+                    );
+                  }
+                  if (res.report) {
+                    setReports((prev) => [
+                      res.report,
+                      ...prev.filter((r) => String(r.id) !== String(res.report.id)),
+                    ]);
+                  }
+                  showToast(
+                    lang === 'ru'
+                      ? 'Оплата интеграции подтверждена и отчёт создан!'
+                      : 'Integratsiya to‘lovi tasdiqlandi va hisobot yaratildi!'
+                  );
+                  return res;
+                }}
+                onUpdateOrder={async (id, payload) => {
+                  const updated = await updateOtherPaymentOrder(id, payload);
+                  setOtherPaymentOrders((prev) => prev.map((o) => (String(o.id) === String(id) ? updated : o)));
+                  return updated;
+                }}
+                onCreateOrderFromOneTime={async (payload) => {
+                  const created = await createOtherPaymentOrder(payload);
+                  setOtherPaymentOrders((prev) => [created, ...prev]);
+                  if (payload.oneTimePaymentId) {
+                    setOneTimePayments((prev) =>
+                      prev.map((p) =>
+                        String(p.id) === String(payload.oneTimePaymentId) && p.status === 'new'
+                          ? { ...p, status: 'ordered' }
+                          : p
+                      )
+                    );
+                  }
+                  showToast(lang === 'ru' ? `Заказ #OP-${created.id} создан!` : `Buyurtma #OP-${created.id} yaratildi!`);
+                  return created;
+                }}
+                onMarkOneTimePaid={async (id) => {
+                  const updated = await updateOneTimePaymentStatus(id, 'paid');
+                  setOneTimePayments((prev) => prev.map((p) => (String(p.id) === String(id) ? updated : p)));
+                  showToast(lang === 'ru' ? 'Одноразовый платёж отмечен оплаченным!' : 'To‘langan deb belgilandi!');
+                  return updated;
+                }}
+                onNavigateToBloggerReport={(integration, _paymentType) => {
+                  handleNavigateFromKanbanToReports(integration);
+                }}
+              />
+            )}
+
+            {activeTab === 'other_payment_orders' && (
+              <OtherPaymentOrdersView
+                orders={otherPaymentOrders}
+                projects={accessibleProjects}
+                lang={lang}
+                userRole={currentUserRole}
+                currentUserName={currentUserName}
+                currentUserEmail={currentUserEmail}
+                onCreateOrder={async (payload) => {
+                  const created = await createOtherPaymentOrder(payload);
+                  setOtherPaymentOrders((prev) => [created, ...prev]);
+                  showToast(
+                    lang === 'ru'
+                      ? `Заказ #OP-${created.id} создан!`
+                      : lang === 'uz'
+                        ? `Buyurtma #OP-${created.id} yaratildi!`
+                        : `Order #OP-${created.id} created!`
+                  );
+                  return created;
+                }}
+                onUpdateOrder={async (id, payload) => {
+                  const updated = await updateOtherPaymentOrder(id, payload);
+                  setOtherPaymentOrders((prev) => prev.map((o) => (String(o.id) === String(id) ? updated : o)));
+                  if (updated.status === 'paid' && updated.oneTimePaymentId) {
+                    setOneTimePayments((prev) =>
+                      prev.map((p) =>
+                        String(p.id) === String(updated.oneTimePaymentId)
+                          ? { ...p, status: 'paid' }
+                          : p
+                      )
+                    );
+                  }
+                  return updated;
+                }}
+                onDeleteOrder={async (id) => {
+                  await deleteOtherPaymentOrder(id);
+                  setOtherPaymentOrders((prev) => prev.filter((o) => String(o.id) !== String(id)));
+                }}
+                onPayOrder={handlePayOtherPaymentOrder}
+                onCreateReportFromOrder={
+                  currentUserRole !== 'product_manager' && currentUserRole !== 'executive' && hasPageAccess('reports')
+                    ? (order) => {
+                        setPendingOrderIdForReport(order.id);
+                        setReportsInitialState({
+                          paymentType: 'other',
+                          projectId: order.projectId || undefined,
+                          destination: order.purpose,
+                          totalAmount: order.amount,
+                          comments: `Заказ #OP-${order.id} | Кому: ${order.recipient} | Реквизиты: ${order.cardOrRequisites}${order.comments ? ` | ${order.comments}` : ''}`,
+                        });
+                        setActiveTab('reports');
+                      }
+                    : undefined
+                }
+              />
+            )}
+
             {activeTab === 'logs' && currentUserRole === 'super_admin' && (
               <LogsView
                 lang={lang}
@@ -1721,13 +1984,27 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar (Hidden on standalone Timeline subdomain) */}
-      {!isBloggerCabinetRoute && !isRequisitesRoute && !isTimelineSubdomain && (
+      {/* Mobile Bottom Navigation Bar (Hidden on standalone routes) */}
+      {!isBloggerCabinetRoute && !isRequisitesRoute && !isOneTimePaymentRoute && !isTimelineSubdomain && (
         <nav
           className="fixed bottom-0 left-0 right-0 bg-white/95 border-t border-neutral-200/90 z-50 md:hidden shadow-lg backdrop-blur-md overflow-x-auto"
           style={{ paddingBottom: 'max(0px, env(safe-area-inset-bottom))' }}
         >
           <div className="flex items-center justify-around min-w-full h-16 px-1 gap-1">
+            {/* Financier Workspace Tab */}
+            {hasPageAccess('financier_workspace') && (
+              <button
+                onClick={() => setActiveTab('financier_workspace')}
+                className={`flex flex-col items-center justify-center flex-1 min-w-[58px] py-1 text-center transition-all duration-150 ${activeTab === 'financier_workspace' ? 'text-black scale-105 font-black' : 'text-neutral-400 hover:text-neutral-600'
+                  }`}
+              >
+                <Wallet className="w-5 h-5" />
+                <span className="text-[9px] font-bold mt-1 truncate max-w-[65px]">
+                  {lang === 'ru' ? 'Финансист' : lang === 'uz' ? 'Moliyachi' : 'Financier'}
+                </span>
+              </button>
+            )}
+
             {/* Projects Tab */}
             {hasPageAccess('projects') && (
               <button
@@ -1799,16 +2076,16 @@ export default function App() {
               </button>
             )}
 
-            {/* Bulk Purchases Tab */}
-            {hasPageAccess('bulk_purchases') && (
+            {/* Payment Orders Tab */}
+            {hasPageAccess('other_payment_orders') && (
               <button
-                onClick={() => setActiveTab('bulk_purchases')}
-                className={`flex flex-col items-center justify-center flex-1 min-w-[58px] py-1 text-center transition-all duration-150 ${activeTab === 'bulk_purchases' ? 'text-black scale-105 font-black' : 'text-neutral-400 hover:text-neutral-600'
+                onClick={() => setActiveTab('other_payment_orders')}
+                className={`flex flex-col items-center justify-center flex-1 min-w-[58px] py-1 text-center transition-all duration-150 ${activeTab === 'other_payment_orders' ? 'text-black scale-105 font-black' : 'text-neutral-400 hover:text-neutral-600'
                   }`}
               >
-                <Layers className="w-5 h-5" />
+                <Banknote className="w-5 h-5" />
                 <span className="text-[9px] font-bold mt-1 truncate max-w-[65px]">
-                  {lang === 'ru' ? 'Оптовая' : lang === 'uz' ? 'Ommaviy' : 'Bulk'}
+                  {lang === 'ru' ? 'Платежи' : lang === 'uz' ? 'Buyurtma' : 'Orders'}
                 </span>
               </button>
             )}

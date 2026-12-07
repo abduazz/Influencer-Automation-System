@@ -79,6 +79,40 @@ export interface BloggerRequisites {
   status: 'submitted' | 'verified' | 'rejected';
 }
 
+export interface OneTimePayment {
+  id: string;
+  formattedId?: string;
+  recipient: string;
+  cardOrRequisites: string;
+  purpose: string;
+  status: 'new' | 'ordered' | 'paid' | 'archived' | string;
+  createdBy?: string | null;
+  submittedAt: string;
+}
+
+export interface OtherPaymentOrder {
+  id: string;
+  formattedId?: string;
+  projectId?: string | null;
+  projectName?: string | null;
+  oneTimePaymentId?: string | null;
+  recipient: string;
+  cardOrRequisites: string;
+  purpose: string;
+  amount: number;
+  desiredDate?: string | null;
+  priority: 'normal' | 'urgent' | string;
+  comments?: string | null;
+  receipt?: string | null;
+  hasReceipt?: boolean;
+  status: 'pending' | 'approved' | 'paid' | 'rejected' | string;
+  createdBy?: string | null;
+  paidBy?: string | null;
+  paidAt?: string | null;
+  reportId?: string | null;
+  createdAt: string;
+}
+
 export interface DealComment {
   id: string;
   author: string;
@@ -153,6 +187,7 @@ export interface Integration {
   createdBy?: string | null;
   bloggerCabinetToken?: string;
   requisites?: BloggerRequisites;
+  pendingReceipt?: string | null;
   slotsConfig?: SlotConfig[];
   comments?: string | DealComment[];
   subscribersCount?: number | null;
@@ -190,24 +225,6 @@ export interface Report {
   createdBy?: string | null;
 }
 
-export interface BulkPurchase {
-  id: string;
-  bloggerName: string;
-  platform: 'Telegram' | 'Instagram' | 'YouTube' | 'MAX' | 'TikTok';
-  totalSlots: number;
-  allocatedSlots: number;
-  remainingSlots: number;
-  pricePerSlot: number;
-  totalAmount: number;
-  paidAmount: number;
-  purchaseDate: string;
-  referralLink?: string;
-  receipt?: string | null;
-  comments?: string;
-  slotsConfig?: { slot: number; platform: string; format: string; projectId: string | null; allocatedAt?: string | null }[];
-  createdBy?: string | null;
-}
-
 export interface BloggerSubmission {
   id: string;
   integrationId: string;
@@ -239,7 +256,7 @@ export interface AllowedUser {
   id: string;
   name: string;
   email: string;
-  role: 'super_admin' | 'pr_manager' | 'product_manager' | 'executive';
+  role: 'super_admin' | 'pr_manager' | 'product_manager' | 'financier' | 'executive';
   telegramId?: string | null;
   telegramUsername?: string | null;
   hasTelegramLinked?: boolean;
@@ -260,7 +277,7 @@ export const INITIAL_ALLOWED_USERS: AllowedUser[] = [
     role: 'super_admin',
     createdAt: '2026-07-10',
     allowedMetrics: ['deals', 'spend', 'total_slots', 'slots_published', 'slots_remaining', 'financial_metrics'],
-    allowedPages: ['projects', 'timeline', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'bulk_purchases', 'reports_feed', 'other_expenses', 'access', 'logs', 'code'],
+    allowedPages: ['projects', 'timeline', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'reports_feed', 'other_expenses', 'other_payment_orders', 'financier_workspace', 'access', 'logs', 'code'],
   },
   {
     id: '2',
@@ -269,7 +286,7 @@ export const INITIAL_ALLOWED_USERS: AllowedUser[] = [
     role: 'super_admin',
     createdAt: '2026-07-10',
     allowedMetrics: ['deals', 'spend', 'total_slots', 'slots_published', 'slots_remaining', 'financial_metrics'],
-    allowedPages: ['projects', 'timeline', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'bulk_purchases', 'reports_feed', 'other_expenses', 'access', 'logs', 'code'],
+    allowedPages: ['projects', 'timeline', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'reports_feed', 'other_expenses', 'other_payment_orders', 'financier_workspace', 'access', 'logs', 'code'],
   },
   {
     id: '4',

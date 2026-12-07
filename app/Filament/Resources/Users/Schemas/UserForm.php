@@ -25,6 +25,7 @@ class UserForm
                         'super_admin' => 'Супер-администратор',
                         'pr_manager' => 'PR-менеджер',
                         'product_manager' => 'Продуктовый менеджер',
+                        'financier' => 'Финансист',
                         'executive' => 'Руководство',
                     ])
                     ->default('pr_manager')

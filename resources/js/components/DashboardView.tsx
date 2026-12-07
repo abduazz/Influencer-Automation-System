@@ -9,8 +9,7 @@ import {
   Integration,
   SlotConfig,
   BloggerSubmission,
-  Report,
-  BulkPurchase
+  Report
 } from '../data/mockData';
 import { getCabinetUrl } from '../utils/url';
 import { copyToClipboard } from '../utils/clipboard';
@@ -35,16 +34,27 @@ import {
   Link,
   Send,
   User,
-  Clock
+  Clock,
+  Search
 } from 'lucide-react';
 import { Language, translations } from '../translations';
+import {
+  normalizeSearchTokens,
+  matchesSearchTokens,
+  buildProjectSearchHaystack,
+  buildIntegrationSearchHaystack
+} from '../utils/search';
+import {
+  getReportsForIntegration,
+  getIntegrationPaymentMeta,
+  IntegrationPaymentMeta
+} from '../utils/integrationPayments';
 
 interface DashboardViewProps {
   projects: Project[];
   integrations: Integration[];
   submissions: BloggerSubmission[];
   reports?: Report[];
-  bulkPurchases?: BulkPurchase[];
   onAddProject: (project: Omit<Project, 'id' | 'createdAt'>) => void;
   onEditProject?: (
     id: string,
@@ -108,7 +118,6 @@ export default function DashboardView({
   integrations,
   submissions,
   reports = [],
-  bulkPurchases = [],
   onAddProject,
   onEditProject,
   onDeleteProject,
@@ -158,6 +167,8 @@ export default function DashboardView({
   const [copiedCabinetLink, setCopiedCabinetLink] = useState(false);
   const [filterStartDate, setFilterStartDate] = useState<string>('');
   const [filterEndDate, setFilterEndDate] = useState<string>('');
+  const [projectSearchQuery, setProjectSearchQuery] = useState<string>('');
+  const [integrationSearchQuery, setIntegrationSearchQuery] = useState<string>('');
 
   const datePresets = useMemo(() => {
     const nowDate = new Date();
@@ -530,6 +541,7 @@ export default function DashboardView({
       });
       setEditingIntegration(null);
       setTelegramUsername('');
+      setIntegrationSearchQuery('');
     }
     setShowAddIntegrationModal(false);
   };
@@ -572,6 +584,17 @@ export default function DashboardView({
     return Number(item.pricePerSlot) || 0;
   };
 
+  const paymentMetaByIntegrationId = useMemo(() => {
+    const map = new Map<string, IntegrationPaymentMeta>();
+    if (!Array.isArray(integrations)) return map;
+    for (const item of integrations) {
+      if (!item || item.id === undefined || item.id === null) continue;
+      const matchingReports = getReportsForIntegration(item, reports);
+      map.set(String(item.id), getIntegrationPaymentMeta(item, matchingReports));
+    }
+    return map;
+  }, [integrations, reports]);
+
   // Helper to check if an integration belongs to the filtered period:
   // 1. Contract startDate in period
   // 2. OR any slot was published in period (delivered output)
@@ -608,17 +631,15 @@ export default function DashboardView({
       }
     }
 
-    // 3. Payment received in period (from reports)
-    if (reports && reports.length > 0) {
-      const cleanBlogger = (item.bloggerName || '').trim().toLowerCase().replace(/^[@#]/, '');
-      const hasPayment = reports.some(r => {
+    // 3. Payment received in period (from matched reports)
+    const paymentReports = paymentMetaByIntegrationId.get(String(item.id))?.reports || [];
+    if (paymentReports.length > 0) {
+      const hasPayment = paymentReports.some(r => {
         const rDate = (r.date || '').slice(0, 10);
         if (!rDate) return false;
         if (filterStartDate && rDate < filterStartDate) return false;
         if (filterEndDate && rDate > filterEndDate) return false;
-        if (r.integrationId && String(r.integrationId) === String(item.id)) return true;
-        const rBlogger = (r.bloggerName || '').trim().toLowerCase().replace(/^[@#]/, '');
-        return cleanBlogger.length > 0 && rBlogger === cleanBlogger && String(r.projectId) === String(item.projectId);
+        return true;
       });
       if (hasPayment) return true;
     }
@@ -626,16 +647,154 @@ export default function DashboardView({
     return false;
   };
 
-  // Filter integrations by Date range & sort by date descending (newest first)
+  // Filter integrations by Date range & sort by latest payment / start date descending (newest first)
   const filteredIntegrations = displayProjectIntegrations
     .filter(isIntegrationInPeriod)
     .sort((a, b) => {
-      const dateCompare = (b.startDate || '').localeCompare(a.startDate || '');
+      const dateA = paymentMetaByIntegrationId.get(String(a.id))?.sortDate || a.startDate || '';
+      const dateB = paymentMetaByIntegrationId.get(String(b.id))?.sortDate || b.startDate || '';
+      const dateCompare = dateB.localeCompare(dateA);
       if (dateCompare !== 0) return dateCompare;
       return (Number(b.id) || 0) - (Number(a.id) || 0);
     });
 
   const hasDateFilter = Boolean(filterStartDate || filterEndDate);
+
+  // Ephemeral search indexes & filtering (intentionally decoupled from KPI metric cards)
+  const projectSearchTokens = useMemo(
+    () => normalizeSearchTokens(projectSearchQuery),
+    [projectSearchQuery]
+  );
+
+  const filteredProjectsDirectory = useMemo(() => {
+    const safeProjects = Array.isArray(projects) ? projects : [];
+    if (projectSearchTokens.length === 0) return safeProjects;
+    return safeProjects.filter((proj) =>
+      matchesSearchTokens(buildProjectSearchHaystack(proj), projectSearchTokens)
+    );
+  }, [projects, projectSearchTokens]);
+
+  const submissionByIntegrationId = useMemo(() => {
+    const map = new Map<string, BloggerSubmission>();
+    if (!Array.isArray(submissions)) return map;
+    for (const sub of submissions) {
+      if (sub && sub.integrationId !== undefined && sub.integrationId !== null) {
+        map.set(String(sub.integrationId), sub);
+      }
+    }
+    return map;
+  }, [submissions]);
+
+  const integrationSearchIndex = useMemo(() => {
+    const map = new Map<Integration, string>();
+    if (!Array.isArray(integrations)) return map;
+    for (const item of integrations) {
+      if (!item) continue;
+      const sub = item.id !== undefined && item.id !== null
+        ? submissionByIntegrationId.get(String(item.id))
+        : undefined;
+      const paymentDates = (paymentMetaByIntegrationId.get(String(item.id))?.reports || [])
+        .map((r) => (r.date || '').slice(0, 10))
+        .filter(Boolean);
+      map.set(item, buildIntegrationSearchHaystack(item, sub, paymentDates));
+    }
+    return map;
+  }, [integrations, submissionByIntegrationId, paymentMetaByIntegrationId]);
+
+  const integrationSearchTokens = useMemo(
+    () => normalizeSearchTokens(integrationSearchQuery),
+    [integrationSearchQuery]
+  );
+
+  const searchedIntegrations = useMemo(() => {
+    if (integrationSearchTokens.length === 0) return filteredIntegrations;
+    return filteredIntegrations.filter((item) =>
+      matchesSearchTokens(integrationSearchIndex.get(item) || '', integrationSearchTokens)
+    );
+  }, [filteredIntegrations, integrationSearchIndex, integrationSearchTokens]);
+
+  const searchRecoveryHints = useMemo(() => {
+    if (integrationSearchTokens.length === 0 || !selectedProject) {
+      return {
+        hiddenInLeadsCount: 0,
+        hiddenOutsidePeriodCount: 0,
+        otherProjectsMatches: [] as { id: string; name: string; count: number }[],
+      };
+    }
+
+    const matchesItem = (item: Integration) =>
+      matchesSearchTokens(integrationSearchIndex.get(item) || '', integrationSearchTokens);
+
+    let hiddenInLeadsCount = 0;
+    if (integrationFilter === 'active') {
+      hiddenInLeadsCount = activeProjectIntegrations.filter(
+        (item) => isPreliminaryLead(item) && isIntegrationInPeriod(item) && matchesItem(item)
+      ).length;
+    }
+
+    let hiddenOutsidePeriodCount = 0;
+    if (hasDateFilter) {
+      hiddenOutsidePeriodCount = displayProjectIntegrations.filter(
+        (item) => !isIntegrationInPeriod(item) && matchesItem(item)
+      ).length;
+    }
+
+    const safeProjects = Array.isArray(projects) ? projects : [];
+    const safeIntegrations = Array.isArray(integrations) ? integrations : [];
+    const accessibleIds = new Set(safeProjects.map((p) => String(p.id)));
+    const countByProjectId = new Map<string, number>();
+
+    for (const item of safeIntegrations) {
+      if (!item) continue;
+      const pid = String(item.projectId);
+      if (pid === String(selectedProject.id) || !accessibleIds.has(pid)) continue;
+      if (matchesItem(item)) {
+        countByProjectId.set(pid, (countByProjectId.get(pid) || 0) + 1);
+      }
+    }
+
+    const otherProjectsMatches = safeProjects
+      .filter((p) => countByProjectId.has(String(p.id)))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        count: countByProjectId.get(String(p.id)) || 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    return {
+      hiddenInLeadsCount,
+      hiddenOutsidePeriodCount,
+      otherProjectsMatches,
+    };
+  }, [
+    integrationSearchTokens,
+    selectedProject,
+    integrationSearchIndex,
+    integrationFilter,
+    activeProjectIntegrations,
+    displayProjectIntegrations,
+    hasDateFilter,
+    filterStartDate,
+    filterEndDate,
+    paymentMetaByIntegrationId,
+    submissions,
+    projects,
+    integrations,
+  ]);
+
+  const projectSearchIntegrationMatchCount = useMemo(() => {
+    if (projectSearchTokens.length === 0 || filteredProjectsDirectory.length > 0) return 0;
+    const accessibleIds = new Set((Array.isArray(projects) ? projects : []).map((p) => String(p.id)));
+    let count = 0;
+    for (const item of Array.isArray(integrations) ? integrations : []) {
+      if (!item || !accessibleIds.has(String(item.projectId))) continue;
+      if (matchesSearchTokens(integrationSearchIndex.get(item) || '', projectSearchTokens)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [projectSearchTokens, filteredProjectsDirectory.length, projects, integrations, integrationSearchIndex]);
 
   // Single Source of Truth: Reports for selected project (matching Telegram Financial Reports group)
   const projectReports = useMemo(() => {
@@ -858,27 +1017,59 @@ const getMetricValueClasses = (str: string) => {
 return (
   <div className="space-y-4 w-full text-neutral-900">
     {/* Project Directory Header */}
-    <div className="flex justify-between items-center border-b border-neutral-200 pb-5">
+    <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 border-b border-neutral-200 pb-5">
       <div className="flex items-center gap-2">
         <h2 className="text-xl font-black text-black tracking-tight">{t.projectDirectory}</h2>
         <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider bg-neutral-100 px-2 py-0.5 rounded">
-          {projects.length} {t.totalSuffix}
+          {projectSearchTokens.length > 0
+            ? `${filteredProjectsDirectory.length} / ${projects.length}`
+            : `${projects.length} ${t.totalSuffix}`}
         </span>
       </div>
 
-      <button
-        id="add-project-btn"
-        onClick={() => setShowAddProjectModal(true)}
-        className="flex items-center gap-1.5 bg-black hover:bg-neutral-900 text-white font-bold text-xs px-4 py-2.5 rounded-lg transition duration-150 shadow-sm"
-      >
-        <Plus className="w-4 h-4 text-white" />
-        <span>{t.newProject}</span>
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 sm:flex-initial sm:w-56">
+          <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={projectSearchQuery}
+            onChange={(e) => setProjectSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && projectSearchQuery) {
+                e.stopPropagation();
+                setProjectSearchQuery('');
+              }
+            }}
+            placeholder={lang === 'ru' ? 'Поиск проекта...' : lang === 'uz' ? 'Loyiha qidiruvi...' : 'Search project...'}
+            aria-label={lang === 'ru' ? 'Поиск проекта' : lang === 'uz' ? 'Loyiha qidiruvi' : 'Search project'}
+            className="w-full pl-8.5 pr-7 py-2 bg-white border border-neutral-200 rounded-lg text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:border-black transition"
+          />
+          {projectSearchQuery && (
+            <button
+              type="button"
+              onClick={() => setProjectSearchQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-black cursor-pointer"
+              title={lang === 'ru' ? 'Очистить поиск' : lang === 'uz' ? 'Qidiruvni tozalash' : 'Clear search'}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <button
+          id="add-project-btn"
+          onClick={() => setShowAddProjectModal(true)}
+          className="flex items-center gap-1.5 bg-black hover:bg-neutral-900 text-white font-bold text-xs px-4 py-2.5 rounded-lg transition duration-150 shadow-sm shrink-0 cursor-pointer"
+        >
+          <Plus className="w-4 h-4 text-white" />
+          <span>{t.newProject}</span>
+        </button>
+      </div>
     </div>
 
     {/* Project Directory Grid */}
     <div className="flex flex-wrap gap-2.5">
-      {projects.map((proj) => {
+      {filteredProjectsDirectory.map((proj) => {
         const isSelected = selectedProjectId === proj.id;
 
         return (
@@ -896,6 +1087,42 @@ return (
           </button>
         );
       })}
+      {projects.length > 0 && filteredProjectsDirectory.length === 0 && (
+        <div className="w-full px-4 py-3 bg-white border border-dashed border-neutral-200 rounded-xl flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-neutral-500">
+            {lang === 'ru'
+              ? `Проекты по запросу «${projectSearchQuery.trim()}» не найдены`
+              : lang === 'uz'
+                ? `«${projectSearchQuery.trim()}» bo‘yicha loyihalar topilmadi`
+                : `No projects matching "${projectSearchQuery.trim()}"`}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {projectSearchIntegrationMatchCount > 0 && selectedProject && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIntegrationSearchQuery(projectSearchQuery.trim());
+                  setProjectSearchQuery('');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold transition cursor-pointer"
+              >
+                {lang === 'ru'
+                  ? `Найдено в интеграциях (${projectSearchIntegrationMatchCount}) — искать там`
+                  : lang === 'uz'
+                    ? `Integratsiyalarda topildi (${projectSearchIntegrationMatchCount}) — u yerda qidirish`
+                    : `Found in integrations (${projectSearchIntegrationMatchCount}) — search there`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setProjectSearchQuery('')}
+              className="px-2.5 py-1 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-[11px] font-bold transition cursor-pointer"
+            >
+              {lang === 'ru' ? 'Сбросить' : lang === 'uz' ? 'Tozalash' : 'Reset'}
+            </button>
+          </div>
+        </div>
+      )}
       {projects.length === 0 && (
         loading ? (
           <div className="flex items-center gap-2 py-1">
@@ -1337,7 +1564,7 @@ return (
             {/* Integrations Table Card */}
             <div className="bg-white border border-neutral-200 rounded-xl shadow-xs overflow-hidden">
               {/* RelationManager Title & Header */}
-              <div className="border-b border-neutral-200 px-6 py-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-neutral-50/50">
+              <div className="border-b border-neutral-200 px-4 sm:px-6 py-4 flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3 bg-neutral-50/50">
                 <div className="flex flex-wrap items-center gap-3">
                   <h3 className="text-sm font-black text-black">
                     {selectedProject.name} <span className="text-neutral-400 font-normal">→ {t.integrationsTitle}</span>
@@ -1371,17 +1598,116 @@ return (
                       )}
                     </button>
                   </div>
+
+                  {integrationSearchTokens.length > 0 && (
+                    <span className="text-[11px] font-bold text-neutral-600 bg-white border border-neutral-200 px-2.5 py-1 rounded-lg">
+                      {lang === 'ru'
+                        ? `Найдено: ${searchedIntegrations.length} из ${filteredIntegrations.length}`
+                        : lang === 'uz'
+                          ? `Topildi: ${searchedIntegrations.length} / ${filteredIntegrations.length}`
+                          : `Found: ${searchedIntegrations.length} of ${filteredIntegrations.length}`}
+                    </span>
+                  )}
                 </div>
 
-                <button
-                  id="add-integration-btn"
-                  onClick={openAddIntegration}
-                  className="flex items-center gap-1.5 bg-black hover:bg-neutral-950 text-white font-bold text-xs px-3 py-2 rounded-lg transition duration-150 shadow-xs"
-                >
-                  <Plus className="w-3.5 h-3.5 text-white" />
-                  <span>{t.newIntegration}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Integrations Search Input */}
+                  <div className="relative flex-1 sm:flex-initial sm:w-64 lg:w-72">
+                    <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={integrationSearchQuery}
+                      onChange={(e) => setIntegrationSearchQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && integrationSearchQuery) {
+                          e.stopPropagation();
+                          setIntegrationSearchQuery('');
+                        }
+                      }}
+                      placeholder={
+                        lang === 'ru'
+                          ? 'Поиск по блогеру, ссылке, PR, ID...'
+                          : lang === 'uz'
+                            ? 'Blogger, havola, PR, ID bo‘yicha qidiruv...'
+                            : 'Search blogger, link, PR, ID...'
+                      }
+                      aria-label={lang === 'ru' ? 'Поиск интеграций' : lang === 'uz' ? 'Integratsiyalarni qidirish' : 'Search integrations'}
+                      className={`w-full pl-8.5 pr-7 py-2 bg-white border rounded-lg text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:border-black transition ${integrationSearchTokens.length > 0 ? 'border-neutral-400' : 'border-neutral-200'}`}
+                    />
+                    {integrationSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setIntegrationSearchQuery('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-black cursor-pointer"
+                        title={lang === 'ru' ? 'Очистить поиск' : lang === 'uz' ? 'Qidiruvni tozalash' : 'Clear search'}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    id="add-integration-btn"
+                    onClick={openAddIntegration}
+                    className="flex items-center gap-1.5 bg-black hover:bg-neutral-950 text-white font-bold text-xs px-3 py-2 rounded-lg transition duration-150 shadow-xs shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-white" />
+                    <span>{t.newIntegration}</span>
+                  </button>
+                </div>
               </div>
+
+              {/* Non-intrusive Cross-Filter & Cross-Project Recovery Strip */}
+              {integrationSearchTokens.length > 0 &&
+                searchedIntegrations.length > 0 &&
+                (searchRecoveryHints.hiddenInLeadsCount > 0 ||
+                  searchRecoveryHints.hiddenOutsidePeriodCount > 0 ||
+                  searchRecoveryHints.otherProjectsMatches.length > 0) && (
+                  <div className="px-4 sm:px-6 py-2 bg-amber-50/60 border-b border-amber-200/60 flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="font-bold text-amber-900">
+                      {lang === 'ru' ? 'Ещё совпадения:' : lang === 'uz' ? 'Yana mosliklar:' : 'More matches:'}
+                    </span>
+                    {searchRecoveryHints.hiddenInLeadsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleFilterChange('all')}
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold transition cursor-pointer"
+                      >
+                        {lang === 'ru'
+                          ? `В лидах: ${searchRecoveryHints.hiddenInLeadsCount} (показать)`
+                          : lang === 'uz'
+                            ? `Lidlardan: ${searchRecoveryHints.hiddenInLeadsCount} (ko‘rsatish)`
+                            : `In leads: ${searchRecoveryHints.hiddenInLeadsCount} (show)`}
+                      </button>
+                    )}
+                    {searchRecoveryHints.hiddenOutsidePeriodCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFilterStartDate('');
+                          setFilterEndDate('');
+                        }}
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold transition cursor-pointer"
+                      >
+                        {lang === 'ru'
+                          ? `Вне периода: ${searchRecoveryHints.hiddenOutsidePeriodCount} (сбросить даты)`
+                          : lang === 'uz'
+                            ? `Davrdan tashqari: ${searchRecoveryHints.hiddenOutsidePeriodCount} (tozalash)`
+                            : `Outside period: ${searchRecoveryHints.hiddenOutsidePeriodCount} (reset dates)`}
+                      </button>
+                    )}
+                    {searchRecoveryHints.otherProjectsMatches.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => handleSelectProject(m.id)}
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-neutral-100 text-neutral-700 border border-neutral-200 font-bold transition cursor-pointer"
+                      >
+                        {m.name} ({m.count})
+                      </button>
+                    ))}
+                  </div>
+                )}
 
               {/* Integrations Table */}
               <div className="overflow-x-auto">
@@ -1389,7 +1715,7 @@ return (
                   <thead>
                     <tr className="border-b border-neutral-200 bg-neutral-50 text-[10px] font-bold text-neutral-500 uppercase tracking-wider select-none">
                       <th className="py-3 px-6 whitespace-nowrap">{t.bloggerColumn}</th>
-                      <th className="py-3 px-4 whitespace-nowrap">{t.startDateColumn}</th>
+                      <th className="py-3 px-4 whitespace-nowrap">{t.lastPaymentColumn || 'Последняя оплата'}</th>
                       <th className="py-3 px-4 whitespace-nowrap">{t.priceColumn}</th>
                       <th className="py-3 px-4 text-center whitespace-nowrap">
                         {lang === 'ru' ? 'Купленные слоты' : lang === 'uz' ? 'Sotib olingan slotlar' : 'Bought Slots'}
@@ -1402,7 +1728,7 @@ return (
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100 text-xs text-neutral-700">
-                    {filteredIntegrations.map((item) => {
+                    {searchedIntegrations.map((item) => {
                       const sub = (submissions || []).find(s => String(s.integrationId) === String(item.id));
                       const slotsSubmitted = (sub && sub.data)
                         ? Object.entries(sub.data).filter(([key, val]) => /^slot_\d+$/.test(key) && typeof val === 'string' && val.trim() !== '').length
@@ -1438,11 +1764,29 @@ return (
                             </div>
                           </td>
 
-                          {/* Start Date */}
-                          <td className="py-3.5 px-4 text-[11px] text-neutral-600 font-medium whitespace-nowrap">
-                            <span className="flex items-center gap-1.5">
-                              <Calendar className="w-3.5 h-3.5 text-neutral-400 shrink-0" /> {item.startDate}
-                            </span>
+                          {/* Last Payment Date */}
+                          <td className="py-3.5 px-4 text-[11px] font-medium whitespace-nowrap">
+                            {(() => {
+                              const paymentMeta = paymentMetaByIntegrationId.get(String(item.id));
+                              if (!paymentMeta || !paymentMeta.displayDate) {
+                                return <span className="text-neutral-300">—</span>;
+                              }
+                              return (
+                                <span
+                                  className={`flex items-center gap-1.5 ${
+                                    paymentMeta.isFallbackDealDate ? 'text-neutral-400' : 'text-neutral-700 font-semibold'
+                                  }`}
+                                  title={
+                                    paymentMeta.isFallbackDealDate
+                                      ? (t.dealDateFallbackHint || 'Дата сделки (без отчёта об оплате)')
+                                      : undefined
+                                  }
+                                >
+                                  <Calendar className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                                  {paymentMeta.displayDate}
+                                </span>
+                              );
+                            })()}
                           </td>
 
                           {/* Price Per Slot */}
@@ -1519,14 +1863,103 @@ return (
                       );
                     })}
 
-                    {filteredIntegrations.length === 0 && (
+                    {searchedIntegrations.length === 0 && (
                       <tr>
                         <td colSpan={9} className="py-12 px-6 text-center">
-                          <AlertCircle className="w-6 h-6 text-neutral-300 mx-auto mb-2" />
-                          <p className="text-xs font-bold text-neutral-600">{t.noIntegrationsYet}</p>
-                          <p className="text-[11px] text-neutral-400 mt-1">
-                            {t.createIntegrationPrompt}
-                          </p>
+                          {integrationSearchTokens.length > 0 ? (
+                            <div className="max-w-lg mx-auto space-y-3">
+                              <Search className="w-6 h-6 text-neutral-300 mx-auto" />
+                              <div>
+                                <p className="text-xs font-bold text-neutral-700">
+                                  {lang === 'ru'
+                                    ? `По запросу «${integrationSearchQuery.trim()}» ничего не найдено`
+                                    : lang === 'uz'
+                                      ? `«${integrationSearchQuery.trim()}» bo‘yicha hech narsa topilmadi`
+                                      : `No integrations matching "${integrationSearchQuery.trim()}"`}
+                                </p>
+                                <p className="text-[11px] text-neutral-400 mt-1">
+                                  {lang === 'ru'
+                                    ? `Проект: ${selectedProject.name} (${integrationFilter === 'active' ? 'активные кампании' : 'все интеграции'})`
+                                    : lang === 'uz'
+                                      ? `Loyiha: ${selectedProject.name}`
+                                      : `Project: ${selectedProject.name}`}
+                                </p>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setIntegrationSearchQuery('')}
+                                  className="px-3 py-1.5 rounded-lg bg-black hover:bg-neutral-900 text-white text-[11px] font-bold transition cursor-pointer"
+                                >
+                                  {lang === 'ru' ? 'Очистить поиск' : lang === 'uz' ? 'Qidiruvni tozalash' : 'Clear search'}
+                                </button>
+
+                                {searchRecoveryHints.hiddenInLeadsCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleFilterChange('all')}
+                                    className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold transition cursor-pointer"
+                                  >
+                                    {lang === 'ru'
+                                      ? `Найдено в лидах воронки: ${searchRecoveryHints.hiddenInLeadsCount} — Показать`
+                                      : lang === 'uz'
+                                        ? `Voronka lidlarida topildi: ${searchRecoveryHints.hiddenInLeadsCount} — Ko‘rsatish`
+                                        : `Found in pipeline leads: ${searchRecoveryHints.hiddenInLeadsCount} — Show`}
+                                  </button>
+                                )}
+
+                                {searchRecoveryHints.hiddenOutsidePeriodCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setFilterStartDate('');
+                                      setFilterEndDate('');
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 border border-neutral-200 text-[11px] font-bold transition cursor-pointer"
+                                  >
+                                    {lang === 'ru'
+                                      ? `Найдено вне периода: ${searchRecoveryHints.hiddenOutsidePeriodCount} — Сбросить даты`
+                                      : lang === 'uz'
+                                        ? `Davrdan tashqari: ${searchRecoveryHints.hiddenOutsidePeriodCount} — Sanalarni tozalash`
+                                        : `Found outside period: ${searchRecoveryHints.hiddenOutsidePeriodCount} — Reset dates`}
+                                  </button>
+                                )}
+                              </div>
+
+                              {searchRecoveryHints.otherProjectsMatches.length > 0 && (
+                                <div className="pt-2 border-t border-neutral-100 space-y-1.5">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                                    {lang === 'ru'
+                                      ? 'Найдено в других проектах:'
+                                      : lang === 'uz'
+                                        ? 'Boshqa loyihalarda topildi:'
+                                        : 'Found in other projects:'}
+                                  </p>
+                                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                                    {searchRecoveryHints.otherProjectsMatches.map((m) => (
+                                      <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => handleSelectProject(m.id)}
+                                        className="px-2.5 py-1 rounded-lg bg-neutral-50 hover:bg-neutral-100 text-neutral-800 border border-neutral-200 text-[11px] font-bold transition cursor-pointer"
+                                      >
+                                        {m.name} ({m.count})
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <>
+                              <AlertCircle className="w-6 h-6 text-neutral-300 mx-auto mb-2" />
+                              <p className="text-xs font-bold text-neutral-600">{t.noIntegrationsYet}</p>
+                              <p className="text-[11px] text-neutral-400 mt-1">
+                                {t.createIntegrationPrompt}
+                              </p>
+                            </>
+                          )}
                         </td>
                       </tr>
                     )}
@@ -2482,14 +2915,28 @@ return (
                   </p>
                 </div>
               </div>
-              <div className="border-t border-neutral-200/60 pt-2.5">
-                <p className="text-[9px] font-bold text-neutral-400 uppercase tracking-wide">
-                  {t.dateColumn || t.startDateColumn || 'Date'}
-                </p>
-                <p className="font-bold text-neutral-800 mt-0.5 flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5 text-neutral-400" />
-                  {selectedIntegrationForDetails.startDate || '—'}
-                </p>
+              <div className="border-t border-neutral-200/60 pt-2.5 grid grid-cols-2 gap-4">
+                <div>
+                  <p className="text-[9px] font-bold text-neutral-400 uppercase tracking-wide">
+                    {t.dateColumn || t.startDateColumn || 'Date'}
+                  </p>
+                  <p className="font-bold text-neutral-800 mt-0.5 flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5 text-neutral-400" />
+                    {selectedIntegrationForDetails.startDate || '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[9px] font-bold text-neutral-400 uppercase tracking-wide">
+                    {t.lastPaymentColumn || 'Последняя оплата'}
+                  </p>
+                  <p className="font-bold text-neutral-800 mt-0.5 flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-500" />
+                    {(() => {
+                      const paymentMeta = paymentMetaByIntegrationId.get(String(selectedIntegrationForDetails.id));
+                      return paymentMeta?.lastPaymentDate || (paymentMeta?.isFallbackDealDate ? paymentMeta.displayDate : '—');
+                    })()}
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -2551,6 +2998,91 @@ return (
                 )}
               </div>
             </div>
+
+            {/* Payment History */}
+            {(allowedMetrics || []).includes('financial_metrics') && (() => {
+              const paymentHistory = paymentMetaByIntegrationId.get(String(selectedIntegrationForDetails.id))?.reports || [];
+              const getPaymentTypeLabel = (type?: string) => {
+                if (type === 'remaining') return t.paymentTypeRemaining || 'Доплата';
+                if (type === 'prepaid') return t.paymentTypePrepaid || 'Предоплата';
+                return t.paymentTypeFull || 'Полная';
+              };
+              const getPaymentTypeBadgeClasses = (type?: string) => {
+                if (type === 'remaining') return 'bg-sky-50 text-sky-700 border-sky-200';
+                if (type === 'prepaid') return 'bg-amber-50 text-amber-700 border-amber-200';
+                return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+              };
+
+              return (
+                <div className="border border-neutral-100 rounded-xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between border-b border-neutral-50 pb-1.5">
+                    <h4 className="font-bold text-[10px] text-neutral-400 uppercase tracking-wider">
+                      {t.paymentHistoryTitle || 'История оплат'}
+                    </h4>
+                    <span className="text-[10px] font-bold text-neutral-500 bg-neutral-100 px-1.5 py-0.5 rounded">
+                      {paymentHistory.length}
+                    </span>
+                  </div>
+                  {paymentHistory.length === 0 ? (
+                    <p className="text-[11px] text-neutral-400 italic">
+                      {Number(selectedIntegrationForDetails.paidAmount || 0) > 0
+                        ? (t.dealDateFallbackHint || 'Дата сделки (без отчёта об оплате)')
+                        : (t.noPaymentsYet || 'Оплат пока не зафиксировано')}
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                      {paymentHistory.map((rep) => {
+                        const repAmount = Number(rep.paidAmount) || Number(rep.totalAmount) || 0;
+                        const repDate = (rep.date || '').slice(0, 10) || '—';
+                        const repSlots = Number(rep.paidSlotsCount) || 0;
+                        return (
+                          <div
+                            key={rep.id}
+                            className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-neutral-50/80 border border-neutral-100"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="inline-flex items-center gap-1 font-bold text-neutral-800 whitespace-nowrap">
+                                <Calendar className="w-3 h-3 text-neutral-400 shrink-0" />
+                                {repDate}
+                              </span>
+                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border whitespace-nowrap ${getPaymentTypeBadgeClasses(rep.paymentType)}`}>
+                                {getPaymentTypeLabel(rep.paymentType)}
+                              </span>
+                              {rep.formattedId && (
+                                <span className="text-[10px] font-mono text-neutral-400 whitespace-nowrap">
+                                  {rep.formattedId}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {repSlots > 0 && (
+                                <span className="text-[10px] text-neutral-500 font-medium whitespace-nowrap">
+                                  {repSlots} {lang === 'ru' ? 'сл.' : lang === 'uz' ? 'sl.' : 'sl.'}
+                                </span>
+                              )}
+                              <span className="font-extrabold text-emerald-600 whitespace-nowrap">
+                                {formatPrice(repAmount)} UZS
+                              </span>
+                              {rep.telegramMessageUrl && (
+                                <a
+                                  href={rep.telegramMessageUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="p-1 rounded bg-sky-50 hover:bg-sky-100 text-sky-600 border border-sky-100 transition"
+                                  title="Telegram"
+                                >
+                                  <Send className="w-2.5 h-2.5" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Links */}
             <div className="space-y-3">

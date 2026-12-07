@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Log;
 
 class TelegramService
 {
-    private static function escape($str)
+    public static function escape($str)
     {
         return htmlspecialchars($str ?? '', ENT_QUOTES, 'UTF-8');
     }
@@ -686,7 +686,7 @@ class TelegramService
 
         $parsedReceipts = [];
         foreach ($receiptList as $item) {
-            if (is_string($item) && preg_match('/^data:(\w+\/\w+);base64,(.+)$/', $item, $matches)) {
+            if (is_string($item) && preg_match('/^data:(image\/[\w.+-]+);base64,(.+)$/i', $item, $matches)) {
                 $mimeType = strtolower($matches[1]);
                 if (!str_starts_with($mimeType, 'image/')) {
                     continue;
@@ -850,6 +850,43 @@ class TelegramService
         }
 
         return $anySuccess;
+    }
+
+    /**
+     * After a payment is completed with a receipt photo, deliver the generated Report
+     * to BOTH the main reports group AND the project's group/topic + Google Sheets.
+     */
+    public static function dispatchCompletedReportDelivery(
+        \App\Models\Report $report,
+        string $receipt,
+        string $lang = 'ru',
+        ?string $actorName = null
+    ): void {
+        try {
+            $report->loadMissing('project');
+            $tgSuccess = self::sendReportNotification($report, [$receipt], $lang, $actorName ?: $report->created_by);
+            if ($tgSuccess) {
+                $report->update(['telegram_sent' => true]);
+            }
+        } catch (\Throwable $e) {
+            Log::error('Failed to send completed payment report to Telegram groups: ' . $e->getMessage(), [
+                'report_id' => $report->id,
+            ]);
+        }
+
+        dispatch(function () use ($report) {
+            try {
+                $report->loadMissing('project');
+                $sheetsSuccess = \App\Services\GoogleSheetsService::appendReport($report);
+                if ($sheetsSuccess) {
+                    $report->update(['sheets_sent' => true]);
+                }
+            } catch (\Throwable $e) {
+                Log::error('Failed to append completed payment report to Google Sheets: ' . $e->getMessage(), [
+                    'report_id' => $report->id,
+                ]);
+            }
+        })->afterResponse();
     }
 
     protected static function recordReportTelegramUrl($report, $resData, $chatId, $threadId = null, array $allMessageIds = [], bool $isPrimary = true): void
@@ -1400,72 +1437,88 @@ class TelegramService
 
     public static function sendRequisitesNotification($integration, $requisites, $lang = 'uz')
     {
-        $chatId = config('services.telegram.requisites_chat_id')
-            ?: config('services.telegram.submissions_chat_id')
-            ?: config('services.telegram.chat_id');
-        if (!$chatId)
+        $financiers = self::resolveVerifiedFinanciers();
+        if ($financiers->isEmpty()) {
+            Log::info("No bot-verified financier found for integration #INT-{$integration->id} requisites; group delivery disabled.");
             return false;
-
-        $threadId = self::parseThreadId(
-            config('services.telegram.requisites_thread_id')
-            ?: ($integration->project?->telegram_thread_id ?? null)
-        );
-
-        $projectName = $integration->project?->name ?? ($requisites['projectName'] ?? '—');
-        $bloggerName = self::escape($integration->blogger_name ?? $requisites['bloggerName'] ?? '—');
-        $fullName = self::escape($requisites['fullName'] ?? '—');
-        $card = self::escape($requisites['cardNumberOrIban'] ?? '—');
-        $taxStatus = ($requisites['taxStatus'] ?? '') === 'contract' ? 'Договор (самозанятый/ИП)' : 'Прямой перевод на карту';
-        $phone = self::escape($requisites['phone'] ?? '—');
-
-        $text = "💳 <b>Получены реквизиты блогера!</b>\n\n";
-        if (!empty($projectName) && $projectName !== '—') {
-            $text .= "📁 <b>Проект:</b> " . self::escape($projectName) . "\n";
         }
-        $text .= "👤 <b>Блогер:</b> {$bloggerName}\n";
-        $text .= "📝 <b>Формат:</b> {$taxStatus}\n";
-        $text .= "📋 <b>ФИО:</b> {$fullName}\n";
+
+        if ($integration && is_object($integration) && method_exists($integration, 'loadMissing')) {
+            $integration->loadMissing('project');
+        }
+
+        $projectName = $integration->project?->name ?? ($requisites['projectName'] ?? '');
+        $bloggerName = self::escape((string) ($integration->blogger_name ?? $requisites['bloggerName'] ?? '—'));
+        $recipientDisplay = self::escape((string) ($requisites['recipientName'] ?: ($requisites['fullName'] ?? ($integration->blogger_name ?? '—'))));
+        $fullName = self::escape((string) ($requisites['fullName'] ?? '—'));
+        $card = self::escape((string) ($requisites['cardNumberOrIban'] ?? '—'));
+        $taxStatus = ($requisites['taxStatus'] ?? '') === 'contract' ? 'Договор (самозанятый/ИП)' : 'Прямой перевод на карту';
+        $phone = self::escape((string) ($requisites['phone'] ?? ''));
+
+        $amountDue = self::getIntegrationAmountDue($integration);
+        $currency = strtoupper((string) ($integration->currency ?: 'UZS'));
+        $totalAmount = (float) ($integration->total_amount ?? 0);
+        $paidAmount = (float) ($integration->paid_amount ?? 0);
+        $purpose = self::buildIntegrationPaymentPurpose($integration);
+
+        $text = "💳 <b>Получены реквизиты — интеграция к оплате (#INT-{$integration->id})</b>\n\n";
+        if (!empty($projectName)) {
+            $text .= "📁 <b>Проект:</b> " . self::escape((string) $projectName) . "\n";
+        }
+        $text .= "👤 <b>Кому:</b> {$recipientDisplay} ({$bloggerName})\n";
         $text .= "💳 <b>Карта / Счёт:</b> <code>{$card}</code>\n";
+        $text .= "💰 <b>Сумма к оплате:</b> " . number_format($amountDue, 0, '.', ' ') . " {$currency}";
+        if ($paidAmount > 0 && $totalAmount > $paidAmount) {
+            $text .= " (всего " . number_format($totalAmount, 0, '.', ' ') . ", оплачено " . number_format($paidAmount, 0, '.', ' ') . ")";
+        }
+        $text .= "\n";
+        $text .= "🎯 <b>Цель:</b> " . self::escape($purpose) . "\n";
+        $text .= "📝 <b>Формат:</b> {$taxStatus}\n";
+        if ($fullName !== '—' && $fullName !== $recipientDisplay) {
+            $text .= "📋 <b>ФИО:</b> {$fullName}\n";
+        }
         if (!empty($requisites['pinflOrTin'])) {
-            $text .= "🆔 <b>ПИНФЛ / ИНН:</b> <code>" . self::escape($requisites['pinflOrTin']) . "</code>\n";
+            $text .= "🆔 <b>ПИНФЛ / ИНН:</b> <code>" . self::escape((string) $requisites['pinflOrTin']) . "</code>\n";
         }
         if (!empty($requisites['passportSeriesNumber'])) {
-            $text .= "📄 <b>Паспорт:</b> <code>" . self::escape($requisites['passportSeriesNumber']) . "</code>\n";
+            $text .= "📄 <b>Паспорт:</b> <code>" . self::escape((string) $requisites['passportSeriesNumber']) . "</code>\n";
         }
-        if (!empty($requisites['phone'])) {
+        if ($phone !== '') {
             $text .= "📞 <b>Телефон:</b> {$phone}\n";
         }
         if (!empty($requisites['telegramHandle'])) {
-            $handle = ltrim($requisites['telegramHandle'], '@');
-            $text .= "✈️ <b>Telegram:</b> @{$handle}\n";
+            $handle = ltrim((string) $requisites['telegramHandle'], '@');
+            $text .= "✈️ <b>Telegram:</b> @" . self::escape($handle) . "\n";
         }
         if (!empty($requisites['bankName'])) {
-            $text .= "🏦 <b>Банк:</b> " . self::escape($requisites['bankName']) . "\n";
+            $text .= "🏦 <b>Банк:</b> " . self::escape((string) $requisites['bankName']) . "\n";
         }
         if (!empty($requisites['mfo'])) {
-            $text .= "🏛 <b>МФО:</b> <code>" . self::escape($requisites['mfo']) . "</code>\n";
+            $text .= "🏛 <b>МФО:</b> <code>" . self::escape((string) $requisites['mfo']) . "</code>\n";
         }
         if (!empty($requisites['bankInn'])) {
-            $text .= "🏢 <b>ИНН банка:</b> <code>" . self::escape($requisites['bankInn']) . "</code>\n";
+            $text .= "🏢 <b>ИНН банка:</b> <code>" . self::escape((string) $requisites['bankInn']) . "</code>\n";
         }
         if (!empty($requisites['transitAccount'])) {
-            $text .= "🔢 <b>Транзитный счёт:</b> <code>" . self::escape($requisites['transitAccount']) . "</code>\n";
-        }
-        if (!empty($requisites['recipientName']) && $requisites['recipientName'] !== ($requisites['fullName'] ?? '')) {
-            $text .= "👤 <b>Получатель:</b> " . self::escape($requisites['recipientName']) . "\n";
+            $text .= "🔢 <b>Транзитный счёт:</b> <code>" . self::escape((string) $requisites['transitAccount']) . "</code>\n";
         }
         if (!empty($requisites['registrationAddress'])) {
-            $text .= "📍 <b>Адрес:</b> " . self::escape($requisites['registrationAddress']) . "\n";
+            $text .= "📍 <b>Адрес:</b> " . self::escape((string) $requisites['registrationAddress']) . "\n";
         }
+        if (!empty($integration->created_by)) {
+            $text .= "✍️ <b>Менеджер:</b> " . self::escape((string) $integration->created_by) . "\n";
+        }
+
+        $text .= "\n📷 <i>Чтобы отметить «Оплачено», сначала отправьте фото чека (ответом на это сообщение).</i>";
 
         // Parse passport front and back scans
         $scans = [];
         $rawScans = [
-            ['data' => $requisites['passportFrontScan'] ?? null, 'filename' => 'passport_front', 'label' => 'Лицевая сторона'],
-            ['data' => $requisites['passportBackScan'] ?? null, 'filename' => 'passport_back', 'label' => 'Обратная сторона'],
+            ['data' => $requisites['passportFrontScan'] ?? null, 'filename' => 'passport_front', 'label' => 'Паспорт (лицевая сторона)'],
+            ['data' => $requisites['passportBackScan'] ?? null, 'filename' => 'passport_back', 'label' => 'Паспорт (обратная сторона)'],
         ];
 
-        foreach ($rawScans as $idx => $scanItem) {
+        foreach ($rawScans as $scanItem) {
             $raw = $scanItem['data'];
             if (!empty($raw) && is_string($raw)) {
                 if (preg_match('/^data:(\w+\/[\w\.\-]+);base64,(.+)$/', $raw, $matches)) {
@@ -1480,7 +1533,6 @@ class TelegramService
                         'label' => $scanItem['label'],
                     ];
                 } elseif (strlen($raw) > 50 && !str_starts_with($raw, 'http')) {
-                    // Raw base64 string
                     $binary = base64_decode($raw);
                     if ($binary !== false) {
                         $scans[] = [
@@ -1495,87 +1547,54 @@ class TelegramService
             }
         }
 
+        $keyboard = [
+            [
+                ['text' => '✅ Оплачено', 'callback_data' => "int_paid:{$integration->id}"],
+            ],
+        ];
+        if ($appUrl = self::buildAppUrl('financier_workspace')) {
+            $keyboard[] = [
+                ['text' => '🔗 Кабинет финансиста', 'url' => $appUrl],
+            ];
+        }
+        $options = ['reply_markup' => ['inline_keyboard' => $keyboard]];
+
         $token = config('services.telegram.bot_token');
+        $anySent = false;
 
-        // If we have photos and token is configured, send them
-        if (!empty($scans) && $token) {
-            try {
-                $hasPdf = false;
-                foreach ($scans as $s) {
-                    if ($s['isPdf']) {
-                        $hasPdf = true;
-                        break;
-                    }
+        foreach ($financiers as $financier) {
+            $chatId = (string) $financier->telegram_id;
+            $res = self::sendMessage($chatId, $text, null, $options);
+            if ($res) {
+                $anySent = true;
+                $sentMsgId = (int) ($res['result']['message_id'] ?? 0);
+                if ($sentMsgId > 0) {
+                    self::registerTargetNotificationMessage('integration', (int) $integration->id, $chatId, $sentMsgId);
                 }
 
-                // If all scans are photos (not PDF)
-                if (!$hasPdf) {
-                    $mediaGroupItems = [];
-                    foreach ($scans as $idx => $s) {
-                        $mediaGroupItems[] = [
-                            'binary' => $s['binary'],
-                            'filename' => $s['filename'],
-                            'ext' => pathinfo($s['filename'], PATHINFO_EXTENSION) ?: 'jpg',
-                            'mimeType' => 'image/jpeg',
-                        ];
-                    }
-
-                    if (count($mediaGroupItems) >= 2) {
-                        $res = self::sendMediaGroup($chatId, $mediaGroupItems, $text, $threadId, true);
-                        if ($res) {
-                            return true;
-                        }
-                    } elseif (count($mediaGroupItems) === 1) {
-                        $s = $scans[0];
-                        $useHtml = (mb_strlen($text, 'UTF-8') <= 1024);
-                        $safeCaption = $useHtml ? $text : (mb_substr(strip_tags($text), 0, 1020, 'UTF-8') . '…');
-                        $pParams = [
-                            'chat_id' => $chatId,
-                            'caption' => $safeCaption,
-                        ];
-                        if ($useHtml) {
-                            $pParams['parse_mode'] = 'HTML';
-                        }
-                        if ($threadId) {
-                            $pParams['message_thread_id'] = $threadId;
-                        }
-                        $res = self::httpClient(20)->attach('photo', $s['binary'], $s['filename'], ['Content-Type' => 'image/jpeg'])
-                            ->post("https://api.telegram.org/bot{$token}/sendPhoto", $pParams);
-                        if ($res->successful()) {
-                            return true;
+                if (!empty($scans) && $token) {
+                    foreach ($scans as $s) {
+                        try {
+                            $endpoint = $s['isPdf'] ? 'sendDocument' : 'sendPhoto';
+                            $field = $s['isPdf'] ? 'document' : 'photo';
+                            $fileParams = [
+                                'chat_id' => $chatId,
+                                'caption' => "📄 {$s['label']} (#INT-{$integration->id})",
+                            ];
+                            if ($sentMsgId > 0) {
+                                $fileParams['reply_to_message_id'] = $sentMsgId;
+                            }
+                            self::httpClient(20)->attach($field, $s['binary'], $s['filename'])
+                                ->post("https://api.telegram.org/bot{$token}/{$endpoint}", $fileParams);
+                        } catch (\Throwable $e) {
+                            Log::warning('Failed to send passport scan to financier DM: ' . $e->getMessage());
                         }
                     }
-
-                    Log::warning('Telegram sendMediaGroup for requisites failed, falling back to text + photos');
                 }
-
-                // Fallback or PDF: send text message first
-                self::sendMessage($chatId, $text, $threadId);
-
-                // Then send each document/scan
-                foreach ($scans as $s) {
-                    $endpoint = $s['isPdf'] ? 'sendDocument' : 'sendPhoto';
-                    $field = $s['isPdf'] ? 'document' : 'photo';
-                    $fileParams = [
-                        'chat_id' => $chatId,
-                        'caption' => '📄 ' . $s['label'],
-                    ];
-                    if ($threadId) {
-                        $fileParams['message_thread_id'] = $threadId;
-                    }
-
-                    self::httpClient(20)->attach($field, $s['binary'], $s['filename'])
-                        ->post("https://api.telegram.org/bot{$token}/{$endpoint}", $fileParams);
-                }
-
-                return true;
-            } catch (\Throwable $e) {
-                Log::error('Telegram sendRequisitesNotification photos exception: ' . $e->getMessage());
             }
         }
 
-        // Default: send text message if no photos or photo sending failed
-        return self::sendMessage($chatId, $text, $threadId);
+        return $anySent;
     }
 
     public static function getBotInfo(): ?array
@@ -1758,6 +1777,438 @@ class TelegramService
         } catch (\Throwable $e) {
             return ['ok' => false, 'description' => $e->getMessage()];
         }
+    }
+
+    /**
+     * Find all Financier users who have already verified & linked their Telegram account via the bot.
+     *
+     * @return \Illuminate\Support\Collection<int, \App\Models\User>
+     */
+    protected static function resolveVerifiedFinanciers()
+    {
+        return \App\Models\User::query()
+            ->where('role', \App\Enums\UserRole::Financier->value)
+            ->whereNotNull('telegram_id')
+            ->where('telegram_id', '!=', '')
+            ->get()
+            ->unique('telegram_id')
+            ->values();
+    }
+
+    protected static function buildAppUrl(string $page = 'other_payment_orders'): ?string
+    {
+        $baseUrl = rtrim((string) config('app.url', ''), '/');
+        if ($baseUrl !== '' && str_starts_with(strtolower($baseUrl), 'https://') && !str_contains(strtolower($baseUrl), 'localhost')) {
+            return $baseUrl . '/?page=' . $page;
+        }
+        return 'https://tezi.uz/?page=' . $page;
+    }
+
+    protected static function buildPaymentOrdersAppUrl(): ?string
+    {
+        return self::buildAppUrl('other_payment_orders');
+    }
+
+    public static function buildIntegrationPaymentPurpose($integration): string
+    {
+        if ($integration && is_object($integration) && method_exists($integration, 'loadMissing')) {
+            $integration->loadMissing('project');
+        }
+        $blogger = trim((string) ($integration->blogger_name ?? 'Блогер'));
+        $platform = trim((string) ($integration->platform ?? ''));
+        $slots = (int) ($integration->slots_count ?? 1);
+        $projectName = trim((string) ($integration->project?->name ?? ''));
+        $total = (float) ($integration->total_amount ?? 0);
+        if ($total <= 0) {
+            $total = (float) ($integration->price_per_slot ?? 0) * max(1, $slots);
+        }
+        $paid = (float) ($integration->paid_amount ?? 0);
+        $paymentKind = ($paid > 0 && $total > $paid) ? 'Доплата остатка за интеграцию' : 'Оплата интеграции';
+
+        $details = array_filter([
+            $platform !== '' ? $platform : null,
+            $slots > 0 ? "{$slots} сл." : null,
+            $projectName !== '' ? "проект «{$projectName}»" : null,
+        ]);
+
+        return "{$paymentKind}: {$blogger}" . (!empty($details) ? ' (' . implode(', ', $details) . ')' : '');
+    }
+
+    public static function getIntegrationAmountDue($integration): float
+    {
+        $total = (float) ($integration->total_amount ?? 0);
+        if ($total <= 0) {
+            $total = (float) ($integration->price_per_slot ?? 0) * max(1, (int) ($integration->slots_count ?? 1));
+        }
+        $paid = (float) ($integration->paid_amount ?? 0);
+        $remaining = max(0.0, $total - $paid);
+        return $remaining > 0 ? $remaining : $total;
+    }
+
+    public static function registerTargetNotificationMessage(string $type, int $targetId, string $chatId, int $messageId): void
+    {
+        if ($targetId <= 0 || $chatId === '' || $messageId <= 0) {
+            return;
+        }
+        \Illuminate\Support\Facades\Cache::put("tg_target_msg:{$chatId}:{$messageId}", [
+            'type' => $type,
+            'id' => $targetId,
+        ], now()->addDays(14));
+        if ($type === 'order') {
+            \Illuminate\Support\Facades\Cache::put("tg_order_msg:{$chatId}:{$messageId}", $targetId, now()->addDays(14));
+        }
+
+        $listKey = "tg_target_msg_list:{$type}:{$targetId}";
+        $list = \Illuminate\Support\Facades\Cache::get($listKey, []);
+        if (!is_array($list)) {
+            $list = [];
+        }
+        $list[] = ['chat_id' => $chatId, 'message_id' => $messageId];
+        if (count($list) > 50) {
+            $list = array_slice($list, -50);
+        }
+        \Illuminate\Support\Facades\Cache::put($listKey, $list, now()->addDays(14));
+    }
+
+    public static function clearTargetNotificationKeyboards(string $type, int $targetId): void
+    {
+        $list = \Illuminate\Support\Facades\Cache::pull("tg_target_msg_list:{$type}:{$targetId}", []);
+        if (is_array($list)) {
+            foreach ($list as $entry) {
+                $cId = (string) ($entry['chat_id'] ?? '');
+                $mId = (int) ($entry['message_id'] ?? 0);
+                if ($cId !== '' && $mId > 0) {
+                    self::clearMessageInlineKeyboard($cId, $mId);
+                }
+            }
+        }
+        if ($type === 'order') {
+            $legacyList = \Illuminate\Support\Facades\Cache::pull("tg_order_msg_list:{$targetId}", []);
+            if (is_array($legacyList)) {
+                foreach ($legacyList as $entry) {
+                    $cId = (string) ($entry['chat_id'] ?? '');
+                    $mId = (int) ($entry['message_id'] ?? 0);
+                    if ($cId !== '' && $mId > 0) {
+                        self::clearMessageInlineKeyboard($cId, $mId);
+                    }
+                }
+            }
+        }
+    }
+
+    public static function sendOneTimePaymentNotification($payment, string $lang = 'ru'): bool
+    {
+        $financiers = self::resolveVerifiedFinanciers();
+        if ($financiers->isEmpty()) {
+            Log::info("No bot-verified financier found for one-time payment #OTP-{$payment->id}; group delivery disabled.");
+            return false;
+        }
+
+        $recipient = self::escape((string) ($payment->recipient ?? '—'));
+        $card = self::escape((string) ($payment->card_or_requisites ?? '—'));
+        $purpose = self::escape((string) ($payment->purpose ?? '—'));
+
+        $text = "💸 <b>Одноразовый платёж (#OTP-{$payment->id})</b>\n\n"
+            . "👤 <b>Кому:</b> {$recipient}\n"
+            . "💳 <b>Карта / Реквизиты:</b> <code>{$card}</code>\n"
+            . "🎯 <b>Цель:</b> {$purpose}\n";
+
+        if (!empty($payment->created_by)) {
+            $text .= "✍️ <b>Отправил:</b> " . self::escape((string) $payment->created_by) . "\n";
+        }
+
+        $keyboard = [
+            [
+                ['text' => '✅ Оплачено', 'callback_data' => "otp_paid:{$payment->id}"],
+            ],
+        ];
+        if ($appUrl = self::buildPaymentOrdersAppUrl()) {
+            $keyboard[] = [
+                ['text' => '🔗 Открыть в Tezi.uz', 'url' => $appUrl],
+            ];
+        }
+
+        $options = [
+            'reply_markup' => ['inline_keyboard' => $keyboard],
+        ];
+
+        $anySent = false;
+        foreach ($financiers as $financier) {
+            if (self::sendMessage((string) $financier->telegram_id, $text, null, $options)) {
+                $anySent = true;
+            }
+        }
+
+        return $anySent;
+    }
+
+    public static function registerOrderNotificationMessage(int $orderId, string $chatId, int $messageId): void
+    {
+        self::registerTargetNotificationMessage('order', $orderId, $chatId, $messageId);
+    }
+
+    public static function clearOrderNotificationKeyboards(int $orderId): void
+    {
+        self::clearTargetNotificationKeyboards('order', $orderId);
+    }
+
+    public static function sendIntegrationPaidNotification($integration, $report, string $actorName): bool
+    {
+        $financiers = self::resolveVerifiedFinanciers();
+        $requisites = is_array($integration->requisites) ? $integration->requisites : [];
+        if (empty($requisites)) {
+            $reqModel = \App\Models\BloggerRequisite::where('integration_id', $integration->id)->first();
+            if ($reqModel) {
+                $requisites = [
+                    'recipientName' => $reqModel->recipient_name ?: $reqModel->full_name,
+                    'fullName' => $reqModel->full_name,
+                    'cardNumberOrIban' => $reqModel->card_number_or_iban,
+                ];
+            }
+        }
+
+        $recipient = self::escape((string) ($requisites['recipientName'] ?? $requisites['fullName'] ?? $integration->blogger_name ?? '—'));
+        $card = self::escape((string) ($requisites['cardNumberOrIban'] ?? '—'));
+        $paidNow = (float) ($report->paid_amount ?? self::getIntegrationAmountDue($integration));
+        $currency = strtoupper((string) ($integration->currency ?: 'UZS'));
+        $purpose = self::escape(self::buildIntegrationPaymentPurpose($integration));
+
+        $text = "✅ <b>Интеграция оплачена (#INT-{$integration->id})</b>\n\n"
+            . "👤 <b>Кому:</b> {$recipient} (" . self::escape((string) $integration->blogger_name) . ")\n"
+            . "💳 <b>На карту / счёт:</b> <code>{$card}</code>\n"
+            . "💰 <b>Сумма:</b> " . number_format($paidNow, 0, '.', ' ') . " {$currency}\n"
+            . "🎯 <b>Цель:</b> {$purpose}\n"
+            . "✅ <b>Оплатил:</b> " . self::escape($actorName) . "\n"
+            . "📊 <b>Отчёт создан и этап переведён в «Оплачено / В работе»</b>";
+
+        $anySent = false;
+        foreach ($financiers as $financier) {
+            if (self::sendMessage((string) $financier->telegram_id, $text)) {
+                $anySent = true;
+            }
+        }
+
+        // Notify creator/manager in DM if they are verified in Telegram and not already a financier
+        $creatorName = trim((string) ($integration->created_by ?? ''));
+        if ($creatorName !== '') {
+            $lower = mb_strtolower($creatorName);
+            $creator = \App\Models\User::query()
+                ->whereNotNull('telegram_id')
+                ->where('telegram_id', '!=', '')
+                ->where(function ($q) use ($lower) {
+                    $q->whereRaw('LOWER(name) = ?', [$lower])
+                        ->orWhereRaw('LOWER(email) = ?', [$lower]);
+                })
+                ->first();
+            if ($creator && $creator->role !== \App\Enums\UserRole::Financier && !empty($creator->telegram_id)) {
+                self::sendMessage((string) $creator->telegram_id, $text);
+            }
+        }
+
+        return $anySent;
+    }
+
+    public static function downloadPhotoAsDataUri(string $fileId): ?string
+    {
+        $token = config('services.telegram.bot_token');
+        if (!$token || trim($fileId) === '') {
+            return null;
+        }
+
+        try {
+            $metaRes = self::httpClient(10)->get("https://api.telegram.org/bot{$token}/getFile", [
+                'file_id' => $fileId,
+            ]);
+            if (!$metaRes->successful()) {
+                return null;
+            }
+            $fileInfo = $metaRes->json('result');
+            $filePath = $fileInfo['file_path'] ?? null;
+            $fileSize = (int) ($fileInfo['file_size'] ?? 0);
+            if (!$filePath || $fileSize > 12 * 1024 * 1024) {
+                return null;
+            }
+
+            $fileRes = self::httpClient(20)->get("https://api.telegram.org/file/bot{$token}/{$filePath}");
+            if (!$fileRes->successful()) {
+                return null;
+            }
+
+            $bytes = $fileRes->body();
+            if (!is_string($bytes) || $bytes === '' || strlen($bytes) > 12 * 1024 * 1024) {
+                return null;
+            }
+
+            $imgInfo = @getimagesizefromstring($bytes);
+            $mime = is_array($imgInfo) ? ($imgInfo['mime'] ?? '') : '';
+            $allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+            if (!in_array($mime, $allowedMimes, true)) {
+                return null;
+            }
+
+            // Re-encode large photos via GD if available so DB/API payloads stay fast & compact
+            if (strlen($bytes) > 700_000 && function_exists('imagecreatefromstring')) {
+                $src = @imagecreatefromstring($bytes);
+                if ($src !== false) {
+                    $w = imagesx($src);
+                    $h = imagesy($src);
+                    $maxDim = 1600;
+                    $target = $src;
+                    if ($w > $maxDim || $h > $maxDim) {
+                        $ratio = min($maxDim / $w, $maxDim / $h);
+                        $nw = max(1, (int) round($w * $ratio));
+                        $nh = max(1, (int) round($h * $ratio));
+                        $resized = imagecreatetruecolor($nw, $nh);
+                        if ($resized !== false) {
+                            imagecopyresampled($resized, $src, 0, 0, 0, 0, $nw, $nh, $w, $h);
+                            $target = $resized;
+                        }
+                    }
+                    ob_start();
+                    imagejpeg($target, null, 82);
+                    $jpegBytes = ob_get_clean();
+                    if ($target !== $src) {
+                        imagedestroy($target);
+                    }
+                    imagedestroy($src);
+                    if (is_string($jpegBytes) && $jpegBytes !== '') {
+                        return 'data:image/jpeg;base64,' . base64_encode($jpegBytes);
+                    }
+                }
+            }
+
+            return 'data:' . $mime . ';base64,' . base64_encode($bytes);
+        } catch (\Throwable $e) {
+            Log::warning('Telegram downloadPhotoAsDataUri error: ' . $e->getMessage());
+            return null;
+        }
+    }
+
+    public static function sendOtherPaymentOrderNotification($order, string $action = 'created', string $lang = 'ru'): bool
+    {
+        $financiers = self::resolveVerifiedFinanciers();
+        if ($financiers->isEmpty()) {
+            Log::info("No bot-verified financier found for payment order #OP-{$order->id}; group delivery disabled.");
+            return false;
+        }
+
+        $header = match ($action) {
+            'paid' => "✅ <b>Прочий платёж оплачен (#OP-{$order->id})</b>",
+            'rejected' => "❌ <b>Заказ платежа отклонён (#OP-{$order->id})</b>",
+            default => "🧾 <b>Новый заказ платежа (#OP-{$order->id})</b>",
+        };
+
+        $text = "{$header}\n\n";
+        if (($order->priority ?? 'normal') === 'urgent' && $action === 'created') {
+            $text .= "🔴 <b>СРОЧНЫЙ ПЛАТЁЖ</b>\n";
+        }
+        if (!empty($order->project?->name)) {
+            $text .= "📁 <b>Проект:</b> " . self::escape((string) $order->project->name) . "\n";
+        }
+        $text .= "👤 <b>Кому:</b> " . self::escape((string) ($order->recipient ?? '—')) . "\n";
+        $text .= "💳 <b>Карта / Реквизиты:</b> <code>" . self::escape((string) ($order->card_or_requisites ?? '—')) . "</code>\n";
+        $text .= "🎯 <b>Цель:</b> " . self::escape((string) ($order->purpose ?? '—')) . "\n";
+        $text .= "💰 <b>Сумма:</b> " . number_format((float) ($order->amount ?? 0), 0, '.', ' ') . " UZS\n";
+
+        if (!empty($order->desired_date)) {
+            $d = is_string($order->desired_date) ? substr($order->desired_date, 0, 10) : $order->desired_date->format('Y-m-d');
+            $text .= "📅 <b>Желаемая дата:</b> {$d}\n";
+        }
+        if (!empty($order->comments)) {
+            $text .= "💬 <b>Комментарий:</b> " . self::escape((string) $order->comments) . "\n";
+        }
+        if (!empty($order->created_by)) {
+            $text .= "✍️ <b>Заказал:</b> " . self::escape((string) $order->created_by) . "\n";
+        }
+        if ($action === 'paid' && !empty($order->paid_by)) {
+            $text .= "✅ <b>Оплатил:</b> " . self::escape((string) $order->paid_by) . "\n";
+            if (!empty($order->report_id)) {
+                $text .= "📊 <b>Проведено в «Прочие расходы»</b>\n";
+            }
+        }
+        if ($action === 'created') {
+            $text .= "\n📷 <i>Чтобы отметить «Оплачено», сначала отправьте фото чека (ответом на это сообщение).</i>";
+        }
+
+        $options = [];
+        if ($action === 'created') {
+            $keyboard = [
+                [
+                    ['text' => '✅ Оплачено', 'callback_data' => "op_paid:{$order->id}"],
+                    ['text' => '❌ Отклонить', 'callback_data' => "op_reject:{$order->id}"],
+                ],
+            ];
+            if ($appUrl = self::buildPaymentOrdersAppUrl()) {
+                $keyboard[] = [
+                    ['text' => '🔗 Открыть в Tezi.uz', 'url' => $appUrl],
+                ];
+            }
+            $options['reply_markup'] = ['inline_keyboard' => $keyboard];
+        }
+
+        $anySent = false;
+        foreach ($financiers as $financier) {
+            $res = self::sendMessage((string) $financier->telegram_id, $text, null, $options);
+            if ($res) {
+                $anySent = true;
+                $sentMsgId = (int) ($res['result']['message_id'] ?? 0);
+                if ($sentMsgId > 0 && $action === 'created') {
+                    self::registerOrderNotificationMessage((int) $order->id, (string) $financier->telegram_id, $sentMsgId);
+                }
+            }
+        }
+
+        return $anySent;
+    }
+
+    /**
+     * Notify the employee who ordered a payment via bot DM (never into groups) when paid/rejected.
+     */
+    public static function notifyOrderCreatorStatus($order, string $action, ?string $reason = null): bool
+    {
+        $creatorName = trim((string) ($order->created_by ?? ''));
+        if ($creatorName === '') {
+            return false;
+        }
+
+        $lower = mb_strtolower($creatorName);
+        $creator = \App\Models\User::query()
+            ->whereNotNull('telegram_id')
+            ->where('telegram_id', '!=', '')
+            ->where(function ($q) use ($lower) {
+                $q->whereRaw('LOWER(name) = ?', [$lower])
+                    ->orWhereRaw('LOWER(email) = ?', [$lower]);
+            })
+            ->first();
+
+        if (!$creator || empty($creator->telegram_id)) {
+            return false;
+        }
+
+        // Skip duplicate DM if the creator is themselves a financier (already notified above)
+        if ($creator->role === \App\Enums\UserRole::Financier) {
+            return false;
+        }
+
+        $header = $action === 'paid'
+            ? "✅ <b>Ваш заказ платежа оплачен (#OP-{$order->id})</b>"
+            : "❌ <b>Ваш заказ платежа отклонён (#OP-{$order->id})</b>";
+
+        $text = "{$header}\n\n"
+            . "👤 <b>Кому:</b> " . self::escape((string) ($order->recipient ?? '—')) . "\n"
+            . "💳 <b>Карта / Реквизиты:</b> <code>" . self::escape((string) ($order->card_or_requisites ?? '—')) . "</code>\n"
+            . "🎯 <b>Цель:</b> " . self::escape((string) ($order->purpose ?? '—')) . "\n"
+            . "💰 <b>Сумма:</b> " . number_format((float) ($order->amount ?? 0), 0, '.', ' ') . " UZS\n";
+
+        if ($action === 'paid' && !empty($order->paid_by)) {
+            $text .= "💳 <b>Оплатил:</b> " . self::escape((string) $order->paid_by) . "\n";
+        }
+        $commentText = $reason ?: ($order->comments ?? null);
+        if (!empty($commentText)) {
+            $text .= "💬 <b>Комментарий:</b> " . self::escape((string) $commentText) . "\n";
+        }
+
+        return (bool) self::sendMessage((string) $creator->telegram_id, $text);
     }
 }
 

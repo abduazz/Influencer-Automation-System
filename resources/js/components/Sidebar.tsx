@@ -24,7 +24,9 @@ import {
   ScrollText,
   ExternalLink,
   CalendarClock,
-  ShieldCheck
+  ShieldCheck,
+  Banknote,
+  Wallet
 } from 'lucide-react';
 import { Language, translations } from '../translations';
 import SecuritySettingsModal from './SecuritySettingsModal';
@@ -32,8 +34,8 @@ import SecuritySettingsModal from './SecuritySettingsModal';
 import { AllowedUser } from '../data/mockData';
 
 interface SidebarProps {
-  activeTab: 'projects' | 'timeline' | 'kanban' | 'requisites_directory' | 'bloggers' | 'reports' | 'bulk_purchases' | 'reports_feed' | 'other_expenses' | 'blogger' | 'code' | 'access' | 'logs';
-  setActiveTab: (tab: 'projects' | 'timeline' | 'kanban' | 'requisites_directory' | 'bloggers' | 'reports' | 'bulk_purchases' | 'reports_feed' | 'other_expenses' | 'blogger' | 'code' | 'access' | 'logs') => void;
+  activeTab: 'projects' | 'timeline' | 'kanban' | 'requisites_directory' | 'bloggers' | 'reports' | 'reports_feed' | 'other_expenses' | 'other_payment_orders' | 'financier_workspace' | 'blogger' | 'code' | 'access' | 'logs';
+  setActiveTab: (tab: 'projects' | 'timeline' | 'kanban' | 'requisites_directory' | 'bloggers' | 'reports' | 'reports_feed' | 'other_expenses' | 'other_payment_orders' | 'financier_workspace' | 'blogger' | 'code' | 'access' | 'logs') => void;
   projectsCount: number;
   integrationsCount: number;
   lang: Language;
@@ -67,13 +69,21 @@ export default function Sidebar({
 
   const hasAccess = (pageKey: string) => {
     if (userRole === 'super_admin') return true;
+    if (userRole === 'financier') {
+      if (pageKey === 'financier_workspace' || pageKey === 'other_payment_orders') return true;
+      return (allowedPages || ['financier_workspace', 'other_payment_orders', 'requisites_directory', 'reports', 'reports_feed', 'other_expenses']).includes(pageKey);
+    }
     if (pageKey === 'timeline') return true;
     if (userRole === 'executive') {
       const execPages = allowedPages || ['projects', 'timeline', 'reports_feed'];
       return execPages.includes(pageKey);
     }
-    if (pageKey === 'bulk_purchases' || pageKey === 'bloggers' || pageKey === 'kanban' || pageKey === 'requisites_directory') return true;
-    return (allowedPages || ['projects', 'timeline', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'bulk_purchases', 'reports_feed', 'other_expenses']).includes(pageKey);
+    if (pageKey === 'bloggers' || pageKey === 'kanban' || pageKey === 'requisites_directory') return true;
+    if (pageKey === 'other_payment_orders') {
+      const effectivePages = allowedPages || ['projects', 'timeline', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'reports_feed', 'other_expenses', 'other_payment_orders', 'financier_workspace'];
+      return effectivePages.includes(pageKey) || effectivePages.includes('reports') || effectivePages.includes('other_expenses') || effectivePages.includes('projects');
+    }
+    return (allowedPages || ['projects', 'timeline', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'reports_feed', 'other_expenses', 'other_payment_orders', 'financier_workspace']).includes(pageKey);
   };
 
   const timelineExternalUrl = (() => {
@@ -124,6 +134,24 @@ export default function Sidebar({
             <p className="text-[10px] font-bold text-neutral-400 uppercase tracking-widest pl-3 mb-2">
               {t.workspace}
             </p>
+          )}
+
+          {hasAccess('financier_workspace') && (
+            <button
+              id="nav-financier-workspace-btn"
+              onClick={() => setActiveTab('financier_workspace')}
+              className={`w-full flex items-center ${isCollapsed ? 'justify-center py-3' : 'justify-between px-4 py-2.5'} rounded-lg text-xs font-bold transition-all duration-150 group ${
+                activeTab === 'financier_workspace'
+                  ? 'bg-black text-white'
+                  : 'hover:bg-neutral-100 text-neutral-600 hover:text-black'
+              }`}
+              title={t.pageFinancierWorkspace || 'Кабинет финансиста'}
+            >
+              <div className="flex items-center gap-3.5">
+                <Wallet className={`w-4 h-4 ${activeTab === 'financier_workspace' ? 'text-white' : 'text-emerald-600'}`} />
+                {!isCollapsed && <span>{t.pageFinancierWorkspace || 'Кабинет финансиста'}</span>}
+              </div>
+            </button>
           )}
 
           {hasAccess('projects') && (
@@ -233,24 +261,6 @@ export default function Sidebar({
             </button>
           )}
 
-          {hasAccess('bulk_purchases') && (
-            <button
-              id="nav-bulk-purchases-btn"
-              onClick={() => setActiveTab('bulk_purchases')}
-              className={`w-full flex items-center ${isCollapsed ? 'justify-center py-3' : 'justify-between px-4 py-2.5'} rounded-lg text-xs font-bold transition-all duration-150 group ${
-                activeTab === 'bulk_purchases'
-                  ? 'bg-black text-white'
-                  : 'hover:bg-neutral-100 text-neutral-600 hover:text-black'
-              }`}
-              title={lang === 'ru' ? 'Оптовые закупки' : lang === 'uz' ? 'Ommaviy xaridlar' : 'Bulk Purchases'}
-            >
-              <div className="flex items-center gap-3.5">
-                <Layers className={`w-4 h-4 ${activeTab === 'bulk_purchases' ? 'text-white' : 'text-black'}`} />
-                {!isCollapsed && <span>{lang === 'ru' ? 'Оптовые закупки' : lang === 'uz' ? 'Ommaviy xaridlar' : 'Bulk Purchases'}</span>}
-              </div>
-            </button>
-          )}
-
           {userRole !== 'product_manager' && hasAccess('reports_feed') && (
             <button
               id="nav-reports-feed-btn"
@@ -265,6 +275,24 @@ export default function Sidebar({
               <div className="flex items-center gap-3.5">
                 <FileText className={`w-4 h-4 ${activeTab === 'reports_feed' ? 'text-white' : 'text-black'}`} />
                 {!isCollapsed && <span>{t.reportsListTab || 'Reports List'}</span>}
+              </div>
+            </button>
+          )}
+
+          {hasAccess('other_payment_orders') && (
+            <button
+              id="nav-other-payment-orders-btn"
+              onClick={() => setActiveTab('other_payment_orders')}
+              className={`w-full flex items-center ${isCollapsed ? 'justify-center py-3' : 'justify-between px-4 py-2.5'} rounded-lg text-xs font-bold transition-all duration-150 group ${
+                activeTab === 'other_payment_orders'
+                  ? 'bg-black text-white'
+                  : 'hover:bg-neutral-100 text-neutral-600 hover:text-black'
+              }`}
+              title={t.pageOtherPaymentOrders || 'Заказать платеж'}
+            >
+              <div className="flex items-center gap-3.5">
+                <Banknote className={`w-4 h-4 ${activeTab === 'other_payment_orders' ? 'text-white' : 'text-black'}`} />
+                {!isCollapsed && <span>{t.pageOtherPaymentOrders || 'Заказать платеж'}</span>}
               </div>
             </button>
           )}
@@ -467,7 +495,15 @@ export default function Sidebar({
                     </h4>
                     <div className="flex items-center gap-1.5 mt-1">
                       <p className="text-[9px] font-bold text-neutral-500 uppercase tracking-wider leading-none">
-                        {userRole === 'super_admin' ? t.roleSuperAdmin : userRole === 'pr_manager' ? 'PR Manager' : userRole === 'executive' ? (lang === 'ru' ? 'Руководство' : lang === 'uz' ? 'Rahbariyat' : 'Executive') : 'Product'}
+                        {userRole === 'super_admin'
+                          ? t.roleSuperAdmin
+                          : userRole === 'pr_manager'
+                            ? 'PR Manager'
+                            : userRole === 'financier'
+                              ? (lang === 'ru' ? 'Финансист' : lang === 'uz' ? 'Moliyachi' : 'Financier')
+                              : userRole === 'executive'
+                                ? (lang === 'ru' ? 'Руководство' : lang === 'uz' ? 'Rahbariyat' : 'Executive')
+                                : 'Product'}
                       </p>
                     </div>
                   </div>

@@ -4,6 +4,25 @@ use App\Http\Controllers\Api\BootstrapController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
+Route::get('/dev-login/{userId?}', function (Request $request, ?int $userId = null) {
+    $authService = app(\App\Services\AuthService::class);
+    if (!$authService->isLocalQuickLoginEnabled($request)) {
+        abort(404);
+    }
+
+    $user = $userId
+        ? \App\Models\User::find($userId)
+        : (\App\Models\User::where('role', 'super_admin')->orderBy('id')->first() ?: \App\Models\User::orderBy('id')->first());
+
+    if (!$user) {
+        abort(404, 'No local users found.');
+    }
+
+    $sessionData = $authService->createSession($user, $request, 'local_dev');
+
+    return redirect('/')->withCookie($sessionData['cookie']);
+})->whereNumber('userId');
+
 Route::get('/{any}', function (Request $request) {
     if ($request->query('page') === 'logs') {
         return redirect('/log-viewer');
@@ -14,6 +33,9 @@ Route::get('/{any}', function (Request $request) {
 
     $isCabinetRoute = str_starts_with($path, 'c/') || $request->has('cabinet');
     $isRequisitesRoute = str_starts_with($path, 'requisites') || $request->get('view') === 'requisites';
+    $isOneTimePaymentRoute = str_starts_with($path, 'one-time-payment')
+        || $request->get('view') === 'one-time-payment'
+        || $request->get('view') === 'one_time_payment';
 
     if ($isCabinetRoute) {
         $token = null;
@@ -59,7 +81,6 @@ Route::get('/{any}', function (Request $request) {
                     'integrations' => [$intCtrl->formatIntegration($integration)],
                     'reports' => [],
                     'submissions' => $submissions,
-                    'bulkPurchases' => [],
                     'kanbanColumns' => [],
                     'bloggerRequisites' => [],
                     'activeSubdomain' => '1',
@@ -73,7 +94,6 @@ Route::get('/{any}', function (Request $request) {
                     'integrations' => [],
                     'reports' => [],
                     'submissions' => [],
-                    'bulkPurchases' => [],
                     'kanbanColumns' => [],
                     'bloggerRequisites' => [],
                     'activeSubdomain' => '1',
@@ -100,7 +120,6 @@ Route::get('/{any}', function (Request $request) {
                     'integrations' => [$intCtrl->formatIntegration($integration)],
                     'reports' => [],
                     'submissions' => [],
-                    'bulkPurchases' => [],
                     'kanbanColumns' => [],
                     'bloggerRequisites' => $integration->requisites ? [$integration->requisites] : [],
                     'activeSubdomain' => '1',
@@ -114,7 +133,6 @@ Route::get('/{any}', function (Request $request) {
                     'integrations' => [],
                     'reports' => [],
                     'submissions' => [],
-                    'bulkPurchases' => [],
                     'kanbanColumns' => [],
                     'bloggerRequisites' => [],
                     'activeSubdomain' => '1',
@@ -124,6 +142,21 @@ Route::get('/{any}', function (Request $request) {
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::warning('Requisites bootstrap preload in Blade failed: ' . $e->getMessage());
         }
+    } elseif ($isOneTimePaymentRoute) {
+        $bootstrapData = [
+            'users' => [],
+            'projects' => [],
+            'allProjects' => [],
+            'subdomains' => [],
+            'integrations' => [],
+            'reports' => [],
+            'submissions' => [],
+            'kanbanColumns' => [],
+            'bloggerRequisites' => [],
+            'oneTimePayments' => [],
+            'otherPaymentOrders' => [],
+            'activeSubdomain' => '1',
+        ];
     } else {
         try {
             $authService = app(\App\Services\AuthService::class);

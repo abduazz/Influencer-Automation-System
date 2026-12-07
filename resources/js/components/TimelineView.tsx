@@ -31,7 +31,6 @@ import {
   Project,
   Integration,
   BloggerSubmission,
-  BulkPurchase,
   Report,
   AllowedUser,
   SlotConfig,
@@ -59,12 +58,11 @@ interface TimelineViewProps {
   projects: Project[];
   integrations: Integration[];
   submissions: BloggerSubmission[];
-  bulkPurchases?: BulkPurchase[];
   reports?: Report[];
   allowedUsers?: AllowedUser[];
   currentUserName?: string;
   userEmail?: string;
-  userRole: 'super_admin' | 'pr_manager' | 'product_manager' | 'executive' | 'blogger' | null;
+  userRole: 'super_admin' | 'pr_manager' | 'product_manager' | 'financier' | 'executive' | 'blogger' | null;
   allowedMetrics?: string[];
   lang?: Language;
   setLang?: (lang: Language) => void;
@@ -204,7 +202,6 @@ export default function TimelineView({
   projects,
   integrations,
   submissions,
-  bulkPurchases = [],
   reports = [],
   allowedUsers = [],
   currentUserName = '',
@@ -770,28 +767,6 @@ export default function TimelineView({
 
     const periodIntegrations = scopedIntegrations.filter(isIntegrationInPeriod);
 
-    // Unallocated Bulk Purchases (only included in 'all' projects cash mode, identical to DashboardView)
-    const filteredUnallocatedSpend =
-      selectedProjectId === 'all'
-        ? bulkPurchases
-          .filter((p) => {
-            if (p.isAllocated) return false;
-            if (!startDateFilter && !endDateFilter) return true;
-            const pDate = (p.purchaseDate || '').slice(0, 10);
-            if (startDateFilter && pDate < startDateFilter) return false;
-            if (endDateFilter && pDate > endDateFilter) return false;
-            return true;
-          })
-          .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
-        : 0;
-
-    const monthlyUnallocatedSpend =
-      selectedProjectId === 'all'
-        ? bulkPurchases
-          .filter((p) => !p.isAllocated && (p.purchaseDate || '').startsWith(activeMonthPrefix))
-          .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
-        : 0;
-
     // Non-blogger other expenses from reports
     const isOtherExpenseReport = (r: Report) => r.paymentType === 'other';
 
@@ -836,13 +811,13 @@ export default function TimelineView({
 
     const cashFilteredSpend =
       reports && reports.length > 0
-        ? filteredBloggerReports.reduce((sum, r) => sum + (Number(r.paidAmount) || Number(r.totalAmount) || 0), 0) + filteredUnallocatedSpend
-        : periodIntegrations.reduce((sum, item) => sum + (Number(item.totalAmount) || getDealCashSpend(item)), 0) + filteredUnallocatedSpend;
+        ? filteredBloggerReports.reduce((sum, r) => sum + (Number(r.paidAmount) || Number(r.totalAmount) || 0), 0)
+        : periodIntegrations.reduce((sum, item) => sum + (Number(item.totalAmount) || getDealCashSpend(item)), 0);
 
     const cashMonthlySpend =
       reports && reports.length > 0
-        ? monthlyBloggerReports.reduce((sum, r) => sum + (Number(r.paidAmount) || Number(r.totalAmount) || 0), 0) + monthlyUnallocatedSpend
-        : scopedIntegrations.filter((item) => (item.startDate || '').startsWith(activeMonthPrefix)).reduce((sum, item) => sum + (Number(item.totalAmount) || getDealCashSpend(item)), 0) + monthlyUnallocatedSpend;
+        ? monthlyBloggerReports.reduce((sum, r) => sum + (Number(r.paidAmount) || Number(r.totalAmount) || 0), 0)
+        : scopedIntegrations.filter((item) => (item.startDate || '').startsWith(activeMonthPrefix)).reduce((sum, item) => sum + (Number(item.totalAmount) || getDealCashSpend(item)), 0);
 
     const otherSpendFiltered = filteredOtherExpenses;
     const otherSpendMonthly = monthlyOtherExpenses;
@@ -937,7 +912,6 @@ export default function TimelineView({
   }, [
     integrations,
     projectScopedSlots,
-    bulkPurchases,
     reports,
     submissions,
     selectedProjectId,

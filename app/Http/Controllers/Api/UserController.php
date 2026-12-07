@@ -43,7 +43,7 @@ class UserController extends Controller
             'name' => 'required|string|max:255',
             'email' => 'nullable|string|max:255',
             'telegramUsername' => 'required|string|max:100',
-            'role' => 'required|in:super_admin,pr_manager,product_manager,executive',
+            'role' => 'required|in:super_admin,pr_manager,product_manager,financier,executive',
             'password' => 'nullable|string|min:4',
             'allowedMetrics' => 'nullable|array',
             'allowedPages' => 'nullable|array',
@@ -106,7 +106,7 @@ class UserController extends Controller
                 'password' => Hash::make($plainPassword),
                 'must_change_password' => false,
                 'allowed_metrics' => $request->allowedMetrics ?? ['deals', 'spend', 'total_slots', 'slots_published', 'slots_remaining', 'financial_metrics'],
-                'allowed_pages' => $request->allowedPages ?? ['projects', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'bulk_purchases', 'reports_feed', 'other_expenses'],
+                'allowed_pages' => $request->allowedPages ?? ['projects', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'reports_feed', 'other_expenses', 'other_payment_orders', 'financier_workspace'],
                 'allowed_projects' => $request->allowedProjects ?? [],
                 'allowed_subdomains' => $request->allowedSubdomains ?? [],
             ]);
@@ -134,7 +134,7 @@ class UserController extends Controller
             'password' => Hash::make($plainPassword),
             'must_change_password' => false,
             'allowed_metrics' => $request->allowedMetrics ?? ['deals', 'spend', 'total_slots', 'slots_published', 'slots_remaining', 'financial_metrics'],
-            'allowed_pages' => $request->allowedPages ?? ['projects', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'bulk_purchases', 'reports_feed', 'other_expenses'],
+            'allowed_pages' => $request->allowedPages ?? ['projects', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'reports_feed', 'other_expenses', 'other_payment_orders', 'financier_workspace'],
             'allowed_projects' => $request->allowedProjects ?? [],
             'allowed_subdomains' => $request->allowedSubdomains ?? [],
         ]);
@@ -158,7 +158,7 @@ class UserController extends Controller
         $request->validate([
             'name' => 'required|string|max:255',
             'telegramUsername' => 'nullable|string|max:100',
-            'role' => 'sometimes|required|in:super_admin,pr_manager,product_manager,executive',
+            'role' => 'sometimes|required|in:super_admin,pr_manager,product_manager,financier,executive',
             'allowedMetrics' => 'nullable|array',
             'allowedPages' => 'nullable|array',
             'allowedProjects' => 'nullable|array',

@@ -17,11 +17,14 @@ import {
   ArrowLeft,
   User,
   Hash,
+  Zap,
 } from 'lucide-react';
 import {
   requestTelegramCode,
   pollTelegramOtpStatus,
   verifyTelegramCode,
+  loginLocalDev,
+  LocalDevUser,
 } from '../services/api';
 
 interface LoginViewProps {
@@ -29,6 +32,8 @@ interface LoginViewProps {
   lang: Language;
   setLang: (lang: Language) => void;
   initialError?: string | null;
+  localLoginEnabled?: boolean;
+  localUsers?: LocalDevUser[];
 }
 
 export default function LoginView({
@@ -36,6 +41,8 @@ export default function LoginView({
   lang,
   setLang,
   initialError = null,
+  localLoginEnabled = false,
+  localUsers = [],
 }: LoginViewProps) {
   const t = translations[lang] || translations['ru'];
 
@@ -48,7 +55,15 @@ export default function LoginView({
   const [otpCode, setOtpCode] = useState('');
   const [resendCooldown, setResendCooldown] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isLocalSubmitting, setIsLocalSubmitting] = useState(false);
+  const [selectedLocalUserId, setSelectedLocalUserId] = useState<string>(() => localUsers[0]?.id || '');
   const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
+
+  useEffect(() => {
+    if (localUsers.length > 0 && !localUsers.some((u) => u.id === selectedLocalUserId)) {
+      setSelectedLocalUserId(localUsers[0].id);
+    }
+  }, [localUsers, selectedLocalUserId]);
 
   const pollRef = useRef<number | null>(null);
   const cooldownRef = useRef<number | null>(null);
@@ -190,6 +205,30 @@ export default function LoginView({
     setErrorMsg(null);
   };
 
+  const handleLocalDevLogin = async (targetUserId?: string) => {
+    if (isLocalSubmitting || isSubmitting) return;
+    setErrorMsg(null);
+    setIsLocalSubmitting(true);
+
+    try {
+      const res = await loginLocalDev(targetUserId || selectedLocalUserId || undefined);
+      stopPolling();
+      stopCooldown();
+      onLoginSuccess(res.user, res.token);
+    } catch (err: any) {
+      setErrorMsg(
+        err?.message ||
+          (lang === 'ru'
+            ? 'Не удалось выполнить локальный вход.'
+            : lang === 'uz'
+              ? 'Mahalliy kirish amalga oshmadi.'
+              : 'Local dev login failed.')
+      );
+    } finally {
+      setIsLocalSubmitting(false);
+    }
+  };
+
   return (
     <div className="min-h-screen w-full flex flex-col justify-center items-center bg-neutral-50 px-4 py-12 antialiased font-sans relative">
       {/* Floating Language Bar */}
@@ -248,6 +287,68 @@ export default function LoginView({
             <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-red-800 text-xs font-bold flex items-start gap-2.5">
               <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {localLoginEnabled && localUsers.length > 0 && !challengeToken && (
+            <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-emerald-800">
+                  <Zap className="w-3.5 h-3.5 text-emerald-600" />
+                  {lang === 'ru'
+                    ? 'Локальный вход (без Telegram)'
+                    : lang === 'uz'
+                      ? 'Tezkor kirish (Telegramsiz)'
+                      : 'Local Dev Quick Login'}
+                </span>
+                <span className="px-2 py-0.5 text-[9px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 rounded-full">
+                  LOCAL
+                </span>
+              </div>
+
+              {localUsers.length > 1 && (
+                <select
+                  value={selectedLocalUserId}
+                  onChange={(e) => setSelectedLocalUserId(e.target.value)}
+                  disabled={isLocalSubmitting}
+                  className="w-full bg-white border border-emerald-200 focus:border-emerald-600 rounded-xl px-3 py-2 text-xs font-semibold text-neutral-900 focus:outline-hidden transition cursor-pointer"
+                >
+                  {localUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} — {u.roleLabel} ({u.email})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="button"
+                disabled={isLocalSubmitting || isSubmitting}
+                onClick={() => handleLocalDevLogin()}
+                className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white font-extrabold text-xs py-2.5 px-4 rounded-xl transition duration-150 shadow-xs flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {isLocalSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                <span>
+                  {isLocalSubmitting
+                    ? (lang === 'ru' ? 'Вход...' : lang === 'uz' ? 'Kirilmoqda...' : 'Signing in...')
+                    : (() => {
+                        const selected = localUsers.find((u) => u.id === selectedLocalUserId) || localUsers[0];
+                        return lang === 'ru'
+                          ? `Войти как ${selected.name}`
+                          : lang === 'uz'
+                            ? `${selected.name} sifatida kirish`
+                            : `Sign in as ${selected.name}`;
+                      })()}
+                </span>
+              </button>
+
+              <div className="relative flex items-center pt-1">
+                <div className="grow border-t border-emerald-200/70" />
+                <span className="shrink mx-2 text-[10px] font-bold uppercase tracking-widest text-neutral-400">
+                  {lang === 'ru' ? 'или через Telegram' : lang === 'uz' ? 'yoki Telegram orqali' : 'or via Telegram'}
+                </span>
+                <div className="grow border-t border-emerald-200/70" />
+              </div>
             </div>
           )}
 

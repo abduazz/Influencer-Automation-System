@@ -1,4 +1,4 @@
-import { Project, Integration, Report, BloggerSubmission, AllowedUser, BulkPurchase, KanbanColumn, BloggerRequisites, ChatMessage, ChatResponse, SubdomainItem } from '../data/mockData';
+import { Project, Integration, Report, BloggerSubmission, AllowedUser, KanbanColumn, BloggerRequisites, OneTimePayment, OtherPaymentOrder, ChatMessage, ChatResponse, SubdomainItem } from '../data/mockData';
 
 const AUTH_TOKEN_KEY = 'tezi_auth_token';
 
@@ -96,9 +96,10 @@ export interface BootstrapData {
   integrations: Integration[];
   reports: Report[];
   submissions: BloggerSubmission[];
-  bulkPurchases: BulkPurchase[];
   kanbanColumns: KanbanColumn[];
   bloggerRequisites: BloggerRequisites[];
+  oneTimePayments?: OneTimePayment[];
+  otherPaymentOrders?: OtherPaymentOrder[];
   currentUser?: AllowedUser | null;
 }
 
@@ -384,10 +385,21 @@ export interface AuthSessionResponse {
   token: string;
 }
 
+export interface LocalDevUser {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  roleLabel: string;
+  telegramUsername?: string | null;
+}
+
 export interface AuthMeResponse {
   authenticated: boolean;
   user: AllowedUser | null;
   token?: string;
+  localLoginEnabled?: boolean;
+  localUsers?: LocalDevUser[];
 }
 
 export interface UserSessionItem {
@@ -403,6 +415,13 @@ export interface UserSessionItem {
 
 export function fetchAuthMe(): Promise<AuthMeResponse> {
   return request<AuthMeResponse>('/api/auth/me');
+}
+
+export function loginLocalDev(userId?: string): Promise<AuthSessionResponse> {
+  return request<AuthSessionResponse>('/api/auth/local-login', {
+    method: 'POST',
+    body: JSON.stringify(userId ? { userId: Number(userId) } : {}),
+  });
 }
 
 export function migrateLegacySession(email: string): Promise<AuthSessionResponse> {
@@ -591,38 +610,6 @@ export async function shortenUrl(longUrl: string): Promise<string> {
 }
 
 
-
-// Bulk Purchases API
-export function fetchBulkPurchases(): Promise<BulkPurchase[]> {
-  return request<BulkPurchase[]>('/api/bulk-purchases');
-}
-export function createBulkPurchase(data: {
-  bloggerName: string;
-  platform: string;
-  totalSlots: number;
-  pricePerSlot: number;
-  paidAmount?: number;
-  purchaseDate: string;
-  referralLink?: string;
-  receipt?: string | null;
-  comments?: string;
-}, userEmail?: string): Promise<BulkPurchase> {
-  const headers = userEmail ? { 'X-User-Email': userEmail } : undefined;
-  return request<BulkPurchase>('/api/bulk-purchases', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(data),
-  });
-}
-export function allocateBulkPurchaseSlots(bulkPurchaseId: string, projectId: string, slotsCount: number): Promise<BulkPurchase> {
-  return request<BulkPurchase>(`/api/bulk-purchases/${bulkPurchaseId}/allocate`, {
-    method: 'POST',
-    body: JSON.stringify({ projectId, slotsCount }),
-  });
-}
-export function deleteBulkPurchase(id: string): Promise<void> {
-  return request<void>(`/api/bulk-purchases/${id}`, { method: 'DELETE' });
-}
 
 // Blogger Requisites API
 export function fetchBloggerRequisites(): Promise<BloggerRequisites[]> {
@@ -825,6 +812,122 @@ export function logoutTelegramGateway(): Promise<{ success: boolean }> {
 
 export function restartTelegramGateway(): Promise<{ success: boolean; message?: string }> {
   return request<{ success: boolean; message?: string }>('/api/telegram-gateway/restart', { method: 'POST' });
+}
+
+// One-Time Payments API (simple 3-field public/internal form)
+export function fetchOneTimePayments(): Promise<OneTimePayment[]> {
+  return request<OneTimePayment[]>('/api/one-time-payments');
+}
+
+export function createOneTimePayment(data: {
+  recipient: string;
+  cardOrRequisites: string;
+  purpose: string;
+  lang?: string;
+}): Promise<{ success: boolean; payment: OneTimePayment }> {
+  return request<{ success: boolean; payment: OneTimePayment }>('/api/one-time-payments', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export function updateOneTimePaymentStatus(
+  id: string,
+  status: OneTimePayment['status']
+): Promise<OneTimePayment> {
+  return request<OneTimePayment>(`/api/one-time-payments/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify({ status }),
+  });
+}
+
+export function deleteOneTimePayment(id: string): Promise<{ success: boolean }> {
+  return request<{ success: boolean }>(`/api/one-time-payments/${id}`, {
+    method: 'DELETE',
+  });
+}
+
+// Other Payment Orders API
+export function fetchOtherPaymentOrders(): Promise<OtherPaymentOrder[]> {
+  return request<OtherPaymentOrder[]>('/api/other-payment-orders');
+}
+
+export function createOtherPaymentOrder(data: {
+  recipient: string;
+  cardOrRequisites: string;
+  purpose: string;
+  amount: number;
+  projectId?: string | null;
+  oneTimePaymentId?: string | null;
+  desiredDate?: string | null;
+  priority?: 'normal' | 'urgent';
+  comments?: string | null;
+  lang?: string;
+}): Promise<OtherPaymentOrder> {
+  return request<OtherPaymentOrder>('/api/other-payment-orders', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export function updateOtherPaymentOrder(
+  id: string,
+  data: Partial<{
+    recipient: string;
+    cardOrRequisites: string;
+    purpose: string;
+    amount: number;
+    projectId: string | null;
+    desiredDate: string | null;
+    priority: 'normal' | 'urgent';
+    comments: string | null;
+    status: OtherPaymentOrder['status'];
+    reportId: string | null;
+    lang: string;
+  }>
+): Promise<OtherPaymentOrder> {
+  return request<OtherPaymentOrder>(`/api/other-payment-orders/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  });
+}
+
+export function deleteOtherPaymentOrder(id: string): Promise<{ success: boolean }> {
+  return request<{ success: boolean }>(`/api/other-payment-orders/${id}`, {
+    method: 'DELETE',
+  });
+}
+
+export function payIntegration(
+  id: string,
+  data: {
+    receipt?: string | null;
+    date?: string;
+    comments?: string | null;
+    lang?: string;
+  }
+): Promise<{ integration: Integration; report: Report }> {
+  return request<{ integration: Integration; report: Report }>(`/api/integrations/${id}/pay`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export function payOtherPaymentOrder(
+  id: string,
+  data: {
+    receipt?: string | null;
+    date?: string;
+    projectId?: string | null;
+    comments?: string | null;
+    createExpenseReport?: boolean;
+    lang?: string;
+  }
+): Promise<{ order: OtherPaymentOrder; report: Report | null }> {
+  return request<{ order: OtherPaymentOrder; report: Report | null }>(`/api/other-payment-orders/${id}/pay`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
 }
 
 export function downloadDatabaseBackupUrl(): string {

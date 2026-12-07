@@ -144,9 +144,10 @@ export default function AccessManagementView({
     requisites_directory: true,
     bloggers: true,
     reports: true,
-    bulk_purchases: true,
     reports_feed: true,
     other_expenses: true,
+    other_payment_orders: true,
+    financier_workspace: false,
   });
 
   // Allowed Metrics state
@@ -599,6 +600,8 @@ export default function AccessManagementView({
         return 'bg-blue-50 text-blue-700 border-blue-200';
       case 'product_manager':
         return 'bg-purple-50 text-purple-700 border-purple-200';
+      case 'financier':
+        return 'bg-emerald-50 text-emerald-700 border-emerald-200';
       default:
         return 'bg-neutral-50 text-neutral-600 border-neutral-200';
     }
@@ -614,6 +617,8 @@ export default function AccessManagementView({
         return t.rolePRManager;
       case 'product_manager':
         return t.roleProductManager;
+      case 'financier':
+        return lang === 'ru' ? 'Финансист' : lang === 'uz' ? 'Moliyachi' : 'Financier';
       default:
         return userRole;
     }
@@ -875,17 +880,45 @@ export default function AccessManagementView({
                     <div className="space-y-2">
                       <select
                         value={selectedRole}
-                        onChange={(e) => setSelectedRole(e.target.value as AllowedUser['role'])}
+                        onChange={(e) => {
+                          const nextRole = e.target.value as AllowedUser['role'];
+                          setSelectedRole(nextRole);
+                          if (!editingUser && nextRole === 'financier') {
+                            setPagesPermissions({
+                              super_admin: false,
+                              projects: false,
+                              kanban: false,
+                              requisites_directory: true,
+                              bloggers: false,
+                              reports: true,
+                              reports_feed: true,
+                              other_expenses: true,
+                              other_payment_orders: true,
+                              financier_workspace: true,
+                            });
+                          }
+                        }}
                         className="w-full bg-neutral-50 border border-neutral-200 focus:border-black focus:bg-white rounded-xl px-3 py-2 text-xs font-bold text-black focus:outline-hidden"
                       >
                         <option value="pr_manager">💼 {t.rolePRManager}</option>
                         <option value="product_manager">🎯 {t.roleProductManager}</option>
+                        <option value="financier">💳 {lang === 'ru' ? 'Финансист (Оплаты и отчёты)' : lang === 'uz' ? 'Moliyachi (To‘lovlar va hisobotlar)' : 'Financier (Payments & Reports)'}</option>
                       </select>
-                      <p className="text-[10px] text-neutral-400 font-medium">
-                        {lang === 'ru'
-                          ? 'Суперадмин точечно определяет, к каким субдоменам, проектам и меню имеет доступ менеджер.'
-                          : 'Admin menejer uchun ruxsat etilgan subdomenlar, loyihalar va sahifalarni belgilaydi.'}
-                      </p>
+                      {selectedRole === 'financier' ? (
+                        <div className="p-2.5 bg-emerald-50/80 rounded-xl border border-emerald-200 text-[10px] text-emerald-900 font-medium leading-relaxed">
+                          💳 {lang === 'ru'
+                            ? 'После входа (верификации) через Telegram-бота все заказы платежей и одноразовые платежи будут приходить этому финансисту лично в бота (без отправки в группы).'
+                            : lang === 'uz'
+                              ? 'Telegram-bot orqali tasdiqlangandan so‘ng barcha to‘lov buyurtmalari va bir martalik to‘lovlar ushbu moliyachining shaxsiy botiga yuboriladi.'
+                              : 'Once verified via the Telegram bot, all payment orders and one-time payments will be delivered directly to this financier via bot DM.'}
+                        </div>
+                      ) : (
+                        <p className="text-[10px] text-neutral-400 font-medium">
+                          {lang === 'ru'
+                            ? 'Суперадмин точечно определяет, к каким субдоменам, проектам и меню имеет доступ менеджер.'
+                            : 'Admin menejer uchun ruxsat etilgan subdomenlar, loyihalar va sahifalarni belgilaydi.'}
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1111,9 +1144,10 @@ export default function AccessManagementView({
                           { key: 'requisites_directory', label: t.pageRequisitesDirectory },
                           { key: 'bloggers', label: t.pageBloggers },
                           { key: 'reports', label: t.pageReports },
-                          { key: 'bulk_purchases', label: lang === 'ru' ? 'Оптовые закупки' : 'Ommaviy xaridlar' },
                           { key: 'reports_feed', label: t.pageReportsFeed },
                           { key: 'other_expenses', label: t.pageOtherExpenses },
+                          { key: 'other_payment_orders', label: t.pageOtherPaymentOrders || 'Заказать платеж' },
+                          { key: 'financier_workspace', label: t.pageFinancierWorkspace || 'Кабинет финансиста' },
                         ].map((p) => {
                           const isChecked = pagesPermissions[p.key];
 
@@ -1269,6 +1303,7 @@ export default function AccessManagementView({
                 { key: 'executive', label: '👑 Руководство' },
                 { key: 'pr_manager', label: 'PR Менеджеры' },
                 { key: 'product_manager', label: 'Product Менеджеры' },
+                { key: 'financier', label: lang === 'ru' ? '💳 Финансисты' : '💳 Moliyachilar' },
               ].map((f) => (
                 <button
                   key={f.key}
@@ -1422,7 +1457,7 @@ export default function AccessManagementView({
                                   setProjectsPermissions(projPerms);
 
                                   // Pages
-                                  const defaultPages = ['projects', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'bulk_purchases', 'reports_feed', 'other_expenses'];
+                                  const defaultPages = ['projects', 'kanban', 'requisites_directory', 'bloggers', 'reports', 'reports_feed', 'other_expenses', 'other_payment_orders', 'financier_workspace'];
                                   const userPages = user.allowedPages || defaultPages;
                                   setPagesPermissions({
                                     super_admin: user.role === 'super_admin',
@@ -1431,9 +1466,10 @@ export default function AccessManagementView({
                                     requisites_directory: userPages.includes('requisites_directory'),
                                     bloggers: userPages.includes('bloggers'),
                                     reports: userPages.includes('reports'),
-                                    bulk_purchases: userPages.includes('bulk_purchases'),
                                     reports_feed: userPages.includes('reports_feed'),
                                     other_expenses: userPages.includes('other_expenses'),
+                                    other_payment_orders: userPages.includes('other_payment_orders'),
+                                    financier_workspace: userPages.includes('financier_workspace'),
                                   });
 
                                   // Metrics

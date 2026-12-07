@@ -33,10 +33,48 @@ class AuthController extends Controller
             ]);
         }
 
-        return response()->json([
+        $localLoginEnabled = $this->authService->isLocalQuickLoginEnabled($request);
+
+        $payload = [
             'authenticated' => $user !== null,
             'user' => $user ? $this->authService->formatUserPayload($user) : null,
+            'localLoginEnabled' => $localLoginEnabled,
+        ];
+
+        if ($user === null && $localLoginEnabled) {
+            $payload['localUsers'] = $this->authService->getLocalQuickLoginUsers();
+        }
+
+        return response()->json($payload);
+    }
+
+    /**
+     * One-click passwordless login strictly for local development environments.
+     */
+    public function localLogin(Request $request): JsonResponse
+    {
+        if (!$this->authService->isLocalQuickLoginEnabled($request)) {
+            return response()->json([
+                'message' => 'Локальный быстрый вход доступен только в local-окружении.',
+            ], 403);
+        }
+
+        $request->validate([
+            'userId' => 'nullable|integer',
         ]);
+
+        $userId = $request->input('userId');
+        $user = $userId
+            ? User::find((int) $userId)
+            : (User::where('role', 'super_admin')->orderBy('id')->first() ?: User::orderBy('id')->first());
+
+        if (!$user) {
+            return response()->json([
+                'message' => 'В локальной базе данных нет пользователей для входа.',
+            ], 404);
+        }
+
+        return $this->issueSessionResponse($user, $request, 'local_dev');
     }
 
     /**

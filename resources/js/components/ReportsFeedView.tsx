@@ -1041,7 +1041,7 @@ export default function ReportsFeedView({
   };
 
   return (
-    <div className="space-y-2.5 max-w-7xl mx-auto text-neutral-900">
+    <div className="space-y-2.5 w-full text-neutral-900">
       {/* Top Action Bar (Clean button to navigate to other expenses / reports feed) */}
       {(onNavigateToOtherExpenses || onNavigateToReportsFeed) && (
         <div className="flex items-center justify-end gap-2">
@@ -1434,21 +1434,21 @@ export default function ReportsFeedView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-neutral-200 bg-neutral-50 text-[10px] font-bold text-neutral-500 uppercase tracking-wider select-none">
-                  <th className="px-4 py-3 font-extrabold text-center w-16">{t.tableHeaderId || 'ID'}</th>
-                  <th className="px-5 py-3 font-extrabold">{t.reportDateField}</th>
-                  <th className="px-5 py-3 font-extrabold">{t.campaignTitleField}</th>
-                  <th className="px-5 py-3 font-extrabold">{t.tableHeaderBlogger}</th>
-                  <th className="px-5 py-3 font-extrabold">{t.platformColumn}</th>
-                  <th className="px-5 py-3 font-extrabold">{t.tableHeaderDetails}</th>
-                  <th className="px-5 py-3 font-extrabold">{t.createdByField}</th>
-                  <th className="px-5 py-3 font-extrabold text-right">{t.totalSumColumn}</th>
-                  <th className="px-5 py-3 text-center font-extrabold">{t.tableHeaderReceipt}</th>
-                  <th className="px-5 py-3 text-center font-extrabold">{t.tableHeaderTelegram || 'Telegram'}</th>
+                  <th className="px-3 py-3 font-extrabold text-center w-16">{t.tableHeaderId || 'ID'}</th>
+                  <th className="px-3.5 py-3 font-extrabold">{t.reportDateField}</th>
+                  <th className="px-3.5 py-3 font-extrabold">{t.campaignTitleField}</th>
+                  <th className="px-3.5 py-3 font-extrabold">{t.tableHeaderBlogger}</th>
+                  <th className="px-3.5 py-3 font-extrabold">{t.platformColumn}</th>
+                  <th className="px-3.5 py-3 font-extrabold">{t.tableHeaderDetails}</th>
+                  <th className="px-3.5 py-3 font-extrabold">{t.createdByField}</th>
+                  <th className="px-3.5 py-3 font-extrabold text-right">{t.totalSumColumn}</th>
+                  <th className="px-3.5 py-3 text-center font-extrabold">{t.tableHeaderReceipt}</th>
+                  <th className="px-3.5 py-3 text-center font-extrabold">{t.tableHeaderTelegram || 'Telegram'}</th>
                   {userRole !== 'executive' && (
-                    <th className="px-5 py-3 text-center font-extrabold">{t.tableHeaderCabinet}</th>
+                    <th className="px-3.5 py-3 text-center font-extrabold">{t.tableHeaderCabinet}</th>
                   )}
                   {(onDeleteReport || onEditIntegration || userRole === 'super_admin') && (
-                    <th className="px-5 py-3 text-center font-extrabold">{t.tableHeaderActions}</th>
+                    <th className="px-3.5 py-3 text-center font-extrabold">{t.tableHeaderActions}</th>
                   )}
                 </tr>
               </thead>
@@ -1471,14 +1471,14 @@ export default function ReportsFeedView({
                       className="hover:bg-neutral-50/80 transition-colors duration-150 cursor-pointer group"
                     >
                       {/* ID */}
-                      <td className="px-4 py-4 whitespace-nowrap text-center">
+                      <td className="px-3 py-3.5 whitespace-nowrap text-center">
                         <span className="font-mono font-bold text-[11px] text-neutral-600 bg-neutral-100/90 px-2 py-0.5 rounded border border-neutral-200/80">
                           {rep.formattedId || `#${rep.id}`}
                         </span>
                       </td>
 
                       {/* Date */}
-                      <td className="px-5 py-4 whitespace-nowrap text-neutral-500 font-medium">
+                      <td className="px-3.5 py-3.5 whitespace-nowrap text-neutral-500 font-medium">
                         <span className="flex items-center gap-1.5">
                           <Calendar className="w-3.5 h-3.5 text-neutral-400" />
                           {rep.date}
@@ -1486,17 +1486,17 @@ export default function ReportsFeedView({
                       </td>
 
                       {/* Project */}
-                      <td className="px-5 py-4 whitespace-nowrap font-bold text-neutral-700">
+                      <td className="px-3.5 py-3.5 whitespace-nowrap font-bold text-neutral-700">
                         {renderProjectCell(rep)}
                       </td>
 
                       {/* Blogger / Expense */}
-                      <td className="px-5 py-4 whitespace-nowrap font-extrabold text-black uppercase tracking-tight">
+                      <td className="px-3.5 py-3.5 whitespace-nowrap font-extrabold text-black uppercase tracking-tight">
                         {isOther ? t.paymentOther : rep.channelBlogger}
                       </td>
 
                       {/* Platform */}
-                      <td className="px-5 py-4 whitespace-nowrap">
+                      <td className="px-3.5 py-3.5 whitespace-nowrap">
                         {isOther ? (
                           <span className="text-neutral-400">—</span>
                         ) : (
@@ -1507,7 +1507,7 @@ export default function ReportsFeedView({
                       </td>
 
                       {/* Details / Slots */}
-                      <td className="px-5 py-4 max-w-xs truncate text-neutral-600 font-medium">
+                      <td className="px-3.5 py-3.5 max-w-xs truncate text-neutral-600 font-medium">
                         {isOther ? (
                           <span className="italic text-neutral-500">{rep.destination}</span>
                         ) : accountingMode === 'published_slots' && stats ? (
@@ -1527,12 +1527,12 @@ export default function ReportsFeedView({
                       </td>
 
                       {/* Created By */}
-                      <td className="px-5 py-4 whitespace-nowrap text-neutral-500 font-medium">
+                      <td className="px-3.5 py-3.5 whitespace-nowrap text-neutral-500 font-medium">
                         {rep.createdBy || '—'}
                       </td>
 
                       {/* Total Sum */}
-                      <td className="px-5 py-4 whitespace-nowrap text-right font-black text-black">
+                      <td className="px-3.5 py-3.5 whitespace-nowrap text-right font-black text-black">
                         {accountingMode === 'published_slots' && stats && !isOther ? (
                           <div className="flex flex-col items-end">
                             <span className={stats.costInPeriod > 0 ? 'text-sky-700 font-black' : 'text-neutral-400 font-bold'}>
@@ -1548,7 +1548,7 @@ export default function ReportsFeedView({
                       </td>
 
                       {/* Receipt */}
-                      <td className="px-5 py-4 whitespace-nowrap text-center" onClick={(e) => e.stopPropagation()}>
+                      <td className="px-3.5 py-3.5 whitespace-nowrap text-center" onClick={(e) => e.stopPropagation()}>
                         {(() => {
                           const repReceipts = getReportReceipts(rep);
                           if (repReceipts.length === 0) {
@@ -1576,7 +1576,7 @@ export default function ReportsFeedView({
                       </td>
 
                       {/* Telegram Quick Jump Link */}
-                      <td className="px-5 py-4 whitespace-nowrap text-center" onClick={(e) => e.stopPropagation()}>
+                      <td className="px-3.5 py-3.5 whitespace-nowrap text-center" onClick={(e) => e.stopPropagation()}>
                         <a
                           href={getTelegramReportUrl(rep, projects)}
                           target="_blank"
@@ -1592,7 +1592,7 @@ export default function ReportsFeedView({
 
                       {/* Cabinet (Hidden for executive role) */}
                       {userRole !== 'executive' && (
-                        <td className="px-5 py-4 whitespace-nowrap text-center" onClick={(e) => e.stopPropagation()}>
+                        <td className="px-3.5 py-3.5 whitespace-nowrap text-center" onClick={(e) => e.stopPropagation()}>
                           {cabinetUrl ? (
                             <button
                               type="button"
@@ -1617,7 +1617,7 @@ export default function ReportsFeedView({
 
                       {/* Actions */}
                       {(onDeleteReport || onEditIntegration || userRole === 'super_admin') && (
-                        <td className="px-5 py-4 whitespace-nowrap text-center" onClick={(e) => e.stopPropagation()}>
+                        <td className="px-3.5 py-3.5 whitespace-nowrap text-center" onClick={(e) => e.stopPropagation()}>
                           <div className="flex items-center justify-center gap-1">
                             {onEditIntegration && (
                               <button

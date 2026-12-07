@@ -6,8 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Models\AuthChallenge;
 use App\Models\ChatMessage;
 use App\Models\Integration;
+use App\Models\OneTimePayment;
+use App\Models\OtherPaymentOrder;
 use App\Models\User;
 use App\Enums\UserRole;
+use App\Services\ActivityLogger;
 use App\Services\TelegramService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -528,6 +531,11 @@ class TelegramChatController extends Controller
      */
     public function processUpdate(array $update): void
     {
+        if (!empty($update['callback_query']) && is_array($update['callback_query'])) {
+            $this->handleCallbackQuery($update['callback_query']);
+            return;
+        }
+
         $message = $update['message'] ?? null;
         if (!$message) {
             return;
@@ -566,6 +574,25 @@ class TelegramChatController extends Controller
             $mediaType = 'voice';
         } elseif (!empty($message['video'])) {
             $mediaType = 'video';
+        }
+
+        // Handle receipt photo uploads sent in DM by verified Financier / Super Admin
+        $staffUser = User::where('telegram_id', $fromId)->first();
+        $isFinancierStaff = $staffUser && in_array($staffUser->role?->value, [UserRole::Financier->value, UserRole::SuperAdmin->value], true);
+        $replyMsgId = (string) ($message['reply_to_message']['message_id'] ?? '');
+        $isReplyToTrackedPayment = $replyMsgId !== '' && (
+            !empty(Cache::get("tg_target_msg:{$chatId}:{$replyMsgId}")) ||
+            !empty(Cache::get("tg_order_msg:{$chatId}:{$replyMsgId}"))
+        );
+        if (
+            $isFinancierStaff &&
+            (
+                in_array($mediaType, ['photo', 'document'], true) ||
+                $isReplyToTrackedPayment
+            )
+        ) {
+            $this->handleFinancierReceiptMessage($staffUser, $message, (string) $chatId, $fromId);
+            return;
         }
 
         // Case 1: /start with payload (deeplink connection)
@@ -781,5 +808,596 @@ class TelegramChatController extends Controller
         $challenge->telegram_id = $fromId;
         $challenge->telegram_username = '@' . $actualHandle;
         $challenge->save();
+    }
+
+    /**
+     * Handle inline keyboard callbacks from bot DMs (e.g. financier marking payment orders paid/rejected).
+     */
+    protected function handleCallbackQuery(array $callbackQuery): void
+    {
+        $callbackId = (string) ($callbackQuery['id'] ?? '');
+        $data = trim((string) ($callbackQuery['data'] ?? ''));
+        $fromId = isset($callbackQuery['from']['id']) ? (string) $callbackQuery['from']['id'] : '';
+        $message = $callbackQuery['message'] ?? [];
+        $chatId = isset($message['chat']['id']) ? (string) $message['chat']['id'] : $fromId;
+        $messageId = $message['message_id'] ?? null;
+        $chatType = $message['chat']['type'] ?? 'private';
+
+        if ($callbackId === '' || $data === '' || $fromId === '' || $chatType !== 'private') {
+            if ($callbackId !== '') {
+                TelegramService::answerCallbackQuery($callbackId);
+            }
+            return;
+        }
+
+        $actor = User::where('telegram_id', $fromId)->first();
+        if (!$actor || !in_array($actor->role?->value, [UserRole::Financier->value, UserRole::SuperAdmin->value], true)) {
+            TelegramService::answerCallbackQuery(
+                $callbackId,
+                '⛔ Действие доступно только верифицированному финансисту.',
+                true
+            );
+            return;
+        }
+
+        $actorName = $actor->name ?: $actor->email;
+
+        if (preg_match('/^op_(paid|reject):(\d+)$/', $data, $m)) {
+            $action = $m[1];
+            $orderId = (int) $m[2];
+            $order = OtherPaymentOrder::with('project')->find($orderId);
+            if (!$order) {
+                TelegramService::answerCallbackQuery($callbackId, 'Заказ не найден.', true);
+                return;
+            }
+
+            if (in_array($order->status, ['paid', 'rejected'], true)) {
+                TelegramService::answerCallbackQuery($callbackId, "Заказ #OP-{$order->id} уже обработан ({$order->status}).");
+                if ($chatId && $messageId) {
+                    TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+                }
+                return;
+            }
+
+            if ($action === 'paid') {
+                if (empty($order->receipt)) {
+                    TelegramService::answerCallbackQuery(
+                        $callbackId,
+                        "⛔ Нельзя отметить «Оплачено» без фото чека!\n\nОтправьте фото чека в этот чат следующим сообщением — после этого кнопка сработает.",
+                        true
+                    );
+
+                    Cache::put("tg_awaiting_receipt:{$fromId}", [
+                        'type' => 'order',
+                        'id' => $order->id,
+                        'order_id' => $order->id,
+                        'chat_id' => (string) $chatId,
+                        'updated_at' => now()->timestamp,
+                    ], now()->addMinutes(30));
+
+                    $hintDebounceKey = "tg_receipt_hint:{$fromId}:order:{$order->id}";
+                    if (!Cache::has($hintDebounceKey)) {
+                        Cache::put($hintDebounceKey, true, 5);
+                        TelegramService::sendMessage(
+                            $chatId,
+                            "📷 Отправьте <b>фото чека</b> для заказа <b>#OP-{$order->id}</b>:\n"
+                            . "👤 <b>Кому:</b> " . TelegramService::escape((string) $order->recipient) . "\n"
+                            . "💳 <b>На карту / реквизиты:</b> <code>" . TelegramService::escape((string) $order->card_or_requisites) . "</code>\n"
+                            . "💰 <b>Сумма:</b> " . number_format((float) $order->amount, 0, '.', ' ') . " UZS\n"
+                            . "🎯 <b>Цель:</b> " . TelegramService::escape((string) $order->purpose) . "\n\n"
+                            . "После отправки фото нажмите <b>«✅ Оплачено»</b>."
+                        );
+                    }
+                    return;
+                }
+
+                $result = OtherPaymentOrderController::completePaidOrder($order, (string) $order->receipt, $actorName, [
+                    'projectId' => $order->project_id,
+                    'createExpenseReport' => true,
+                    'lang' => 'ru',
+                    'notify' => true,
+                ]);
+                $paidOrder = $result['order'];
+                Cache::forget("tg_awaiting_receipt:{$fromId}");
+
+                TelegramService::answerCallbackQuery(
+                    $callbackId,
+                    "✅ Заказ #OP-{$paidOrder->id} оплачен и добавлен в «Прочие расходы»!"
+                );
+                if ($chatId && $messageId) {
+                    TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+                }
+                TelegramService::clearOrderNotificationKeyboards((int) $paidOrder->id);
+
+                ActivityLogger::report('OTHER_PAYMENT_ORDER_PAID_BOT', "Финансист {$actorName} отметил заказ #OP-{$paidOrder->id} оплаченным через бота с чеком", [
+                    'order_id' => $paidOrder->id,
+                    'report_id' => $paidOrder->report_id,
+                    'actor' => $actorName,
+                ]);
+            } else {
+                $order->update([
+                    'status' => 'rejected',
+                ]);
+                TelegramService::answerCallbackQuery($callbackId, "❌ Заказ #OP-{$order->id} отклонён.");
+                if ($chatId && $messageId) {
+                    TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+                }
+                TelegramService::clearOrderNotificationKeyboards((int) $order->id);
+                TelegramService::sendMessage(
+                    $chatId,
+                    "❌ Заказ <b>#OP-{$order->id}</b> (" . TelegramService::escape((string) $order->recipient) . ") отклонён (" . TelegramService::escape($actorName) . ")."
+                );
+                ActivityLogger::report('OTHER_PAYMENT_ORDER_REJECTED_BOT', "Финансист {$actorName} отклонил заказ #OP-{$order->id} через бота", [
+                    'order_id' => $order->id,
+                    'actor' => $actorName,
+                ]);
+                TelegramService::notifyOrderCreatorStatus($order, 'rejected');
+            }
+            return;
+        }
+
+        if (preg_match('/^int_paid:(\d+)$/', $data, $m)) {
+            $intId = (int) $m[1];
+            $integration = Integration::with('project')->find($intId);
+            if (!$integration) {
+                TelegramService::answerCallbackQuery($callbackId, 'Интеграция не найдена.', true);
+                return;
+            }
+
+            $amountDue = TelegramService::getIntegrationAmountDue($integration);
+            $isAlreadyFullyPaid = ($integration->kanban_stage === 'paid_in_progress' || $integration->status === 'completed')
+                && ((float) ($integration->total_amount ?? 0) <= (float) ($integration->paid_amount ?? 0));
+            if ($isAlreadyFullyPaid) {
+                TelegramService::answerCallbackQuery($callbackId, "Интеграция #INT-{$integration->id} уже оплачена.");
+                if ($chatId && $messageId) {
+                    TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+                }
+                TelegramService::clearTargetNotificationKeyboards('integration', (int) $integration->id);
+                return;
+            }
+
+            if ($amountDue <= 0) {
+                TelegramService::answerCallbackQuery(
+                    $callbackId,
+                    "У интеграции #INT-{$integration->id} не указана сумма оплаты. Задайте бюджет сделки в системе.",
+                    true
+                );
+                return;
+            }
+
+            $cachedReceipt = Cache::get("tg_int_receipt:{$integration->id}");
+            $receipt = is_string($cachedReceipt)
+                ? OtherPaymentOrderController::normalizeImageReceipt($cachedReceipt)
+                : null;
+
+            if (!$receipt) {
+                TelegramService::answerCallbackQuery(
+                    $callbackId,
+                    "⛔ Нельзя отметить «Оплачено» без фото чека!\n\nОтправьте фото чека в этот чат следующим сообщением — после этого кнопка сработает.",
+                    true
+                );
+
+                Cache::put("tg_awaiting_receipt:{$fromId}", [
+                    'type' => 'integration',
+                    'id' => $integration->id,
+                    'chat_id' => (string) $chatId,
+                    'updated_at' => now()->timestamp,
+                ], now()->addMinutes(30));
+
+                $hintDebounceKey = "tg_receipt_hint:{$fromId}:int:{$integration->id}";
+                if (!Cache::has($hintDebounceKey)) {
+                    Cache::put($hintDebounceKey, true, 5);
+                    $reqs = $this->resolveIntegrationRequisites($integration);
+                    $recipient = TelegramService::escape((string) ($reqs['recipientName'] ?? $reqs['fullName'] ?? $integration->blogger_name ?? '—'));
+                    $card = TelegramService::escape((string) ($reqs['cardNumberOrIban'] ?? '—'));
+                    $currency = strtoupper((string) ($integration->currency ?: 'UZS'));
+                    $purpose = TelegramService::escape(TelegramService::buildIntegrationPaymentPurpose($integration));
+
+                    TelegramService::sendMessage(
+                        $chatId,
+                        "📷 Отправьте <b>фото чека</b> для интеграции <b>#INT-{$integration->id}</b>:\n"
+                        . "👤 <b>Кому:</b> {$recipient}\n"
+                        . "💳 <b>На карту / счёт:</b> <code>{$card}</code>\n"
+                        . "💰 <b>Сумма:</b> " . number_format($amountDue, 0, '.', ' ') . " {$currency}\n"
+                        . "🎯 <b>Цель:</b> {$purpose}\n\n"
+                        . "После отправки фото нажмите <b>«✅ Оплачено»</b>."
+                    );
+                }
+                return;
+            }
+
+            $result = IntegrationController::completePaidIntegration($integration, $receipt, $actorName, [
+                'lang' => 'ru',
+            ]);
+            Cache::forget("tg_int_receipt:{$integration->id}");
+            Cache::forget("tg_awaiting_receipt:{$fromId}");
+
+            TelegramService::answerCallbackQuery(
+                $callbackId,
+                "✅ Интеграция #INT-{$integration->id} оплачена и проведена в отчёт!"
+            );
+            if ($chatId && $messageId) {
+                TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+            }
+            TelegramService::clearTargetNotificationKeyboards('integration', (int) $integration->id);
+
+            ActivityLogger::report('INTEGRATION_PAID_BOT', "Финансист {$actorName} отметил интеграцию #INT-{$integration->id} оплаченной через бота с чеком", [
+                'integration_id' => $integration->id,
+                'report_id' => $result['report']->id,
+                'actor' => $actorName,
+            ]);
+            return;
+        }
+
+        if (preg_match('/^attach_rcpt:(?:(order|int):)?(\d+):([A-Za-z0-9_-]+)$/', $data, $m)) {
+            $targetType = $m[1] !== '' ? $m[1] : 'order';
+            $targetId = (int) $m[2];
+            $photoToken = $m[3];
+
+            $fileId = Cache::pull("tg_pending_photo:{$fromId}:{$photoToken}");
+            if (!is_string($fileId) || $fileId === '') {
+                TelegramService::answerCallbackQuery($callbackId, '⏳ Фото устарело. Отправьте фото чека ещё раз.', true);
+                return;
+            }
+
+            $dataUri = TelegramService::downloadPhotoAsDataUri($fileId);
+            if (!$dataUri) {
+                TelegramService::answerCallbackQuery($callbackId, '❌ Не удалось загрузить изображение. Отправьте фото чека заново.', true);
+                return;
+            }
+
+            if ($targetType === 'int') {
+                $integration = Integration::with('project')->find($targetId);
+                if (!$integration) {
+                    TelegramService::answerCallbackQuery($callbackId, 'Интеграция не найдена.', true);
+                    return;
+                }
+                Cache::put("tg_int_receipt:{$integration->id}", $dataUri, now()->addDays(7));
+                Cache::forget("tg_awaiting_receipt:{$fromId}");
+                if ($chatId && $messageId) {
+                    TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+                }
+                TelegramService::answerCallbackQuery($callbackId, "📎 Чек прикреплён к #INT-{$integration->id}");
+                $this->sendIntegrationReceiptAttachedReadyPrompt((string) $chatId, $integration);
+                return;
+            }
+
+            $order = OtherPaymentOrder::with('project')->find($targetId);
+            if (!$order) {
+                TelegramService::answerCallbackQuery($callbackId, 'Заказ не найден.', true);
+                return;
+            }
+            if (in_array($order->status, ['paid', 'rejected'], true)) {
+                TelegramService::answerCallbackQuery($callbackId, "Заказ #OP-{$order->id} уже закрыт ({$order->status}).", true);
+                if ($chatId && $messageId) {
+                    TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+                }
+                return;
+            }
+
+            $order->update(['receipt' => $dataUri]);
+            Cache::forget("tg_awaiting_receipt:{$fromId}");
+
+            if ($chatId && $messageId) {
+                TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+            }
+            TelegramService::answerCallbackQuery($callbackId, "📎 Чек прикреплён к #OP-{$order->id}");
+            $this->sendReceiptAttachedReadyPrompt((string) $chatId, $order);
+            return;
+        }
+
+        if (preg_match('/^otp_paid:(\d+)$/', $data, $m)) {
+            $otpId = (int) $m[1];
+            $payment = OneTimePayment::find($otpId);
+            if (!$payment) {
+                TelegramService::answerCallbackQuery($callbackId, 'Заявка не найдена.', true);
+                return;
+            }
+
+            if ($payment->status === 'paid') {
+                TelegramService::answerCallbackQuery($callbackId, "Заявка #OTP-{$payment->id} уже отмечена оплаченной.");
+                if ($chatId && $messageId) {
+                    TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+                }
+                return;
+            }
+
+            $payment->update(['status' => 'paid']);
+            TelegramService::answerCallbackQuery($callbackId, "✅ Одноразовый платёж #OTP-{$payment->id} отмечен оплаченным.");
+            if ($chatId && $messageId) {
+                TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+            }
+            TelegramService::sendMessage(
+                $chatId,
+                "✅ Одноразовый платёж <b>#OTP-{$payment->id}</b> (" . TelegramService::escape($payment->recipient) . ") отмечен оплаченным (" . TelegramService::escape($actorName) . ")."
+            );
+            ActivityLogger::requisites('ONE_TIME_PAYMENT_PAID_BOT', "Финансист {$actorName} отметил одноразовый платёж #OTP-{$payment->id} оплаченным через бота", [
+                'one_time_payment_id' => $payment->id,
+                'actor' => $actorName,
+            ]);
+            return;
+        }
+
+        TelegramService::answerCallbackQuery($callbackId);
+    }
+
+    /**
+     * Handle receipt photo uploads sent in DM by a verified Financier / Super Admin.
+     */
+    protected function handleFinancierReceiptMessage(User $actor, array $message, string $chatId, string $fromId): void
+    {
+        $fileId = null;
+        if (!empty($message['photo']) && is_array($message['photo'])) {
+            $largest = end($message['photo']);
+            $fileId = $largest['file_id'] ?? null;
+        } elseif (!empty($message['document']) && is_array($message['document'])) {
+            $mime = strtolower((string) ($message['document']['mime_type'] ?? ''));
+            if (!str_starts_with($mime, 'image/')) {
+                TelegramService::sendMessage(
+                    $chatId,
+                    "⚠️ Пожалуйста, отправьте <b>фото чека</b> как изображение (JPG, PNG, WebP), а не PDF или другой файл."
+                );
+                return;
+            }
+            $fileId = $message['document']['file_id'] ?? null;
+        }
+
+        if (!$fileId) {
+            TelegramService::sendMessage(
+                $chatId,
+                "📷 Пожалуйста, отправьте именно <b>фото чека</b> (изображение), чтобы прикрепить его к платежу."
+            );
+            return;
+        }
+
+        $targetType = null; // 'order' | 'integration'
+        $order = null;
+        $integration = null;
+
+        $replyMsg = $message['reply_to_message'] ?? null;
+        if (is_array($replyMsg)) {
+            $replyMsgId = (string) ($replyMsg['message_id'] ?? '');
+            if ($replyMsgId !== '') {
+                $mapped = Cache::get("tg_target_msg:{$chatId}:{$replyMsgId}");
+                if (is_array($mapped) && !empty($mapped['type']) && !empty($mapped['id'])) {
+                    if ($mapped['type'] === 'integration') {
+                        $integration = Integration::with('project')->find((int) $mapped['id']);
+                        $targetType = $integration ? 'integration' : null;
+                    } elseif ($mapped['type'] === 'order') {
+                        $order = OtherPaymentOrder::with('project')->find((int) $mapped['id']);
+                        $targetType = $order ? 'order' : null;
+                    }
+                }
+                if (!$order && !$integration) {
+                    $legacyOrderId = Cache::get("tg_order_msg:{$chatId}:{$replyMsgId}");
+                    if ($legacyOrderId) {
+                        $order = OtherPaymentOrder::with('project')->find((int) $legacyOrderId);
+                        $targetType = $order ? 'order' : null;
+                    }
+                }
+            }
+            if (!$order && !$integration) {
+                $replyText = (string) ($replyMsg['text'] ?? $replyMsg['caption'] ?? '');
+                if (preg_match('/#OP-(\d+)/i', $replyText, $m)) {
+                    $order = OtherPaymentOrder::with('project')->find((int) $m[1]);
+                    $targetType = $order ? 'order' : null;
+                } elseif (preg_match('/#INT-(\d+)/i', $replyText, $m)) {
+                    $integration = Integration::with('project')->find((int) $m[1]);
+                    $targetType = $integration ? 'integration' : null;
+                }
+            }
+        }
+
+        if (!$order && !$integration) {
+            $caption = (string) ($message['caption'] ?? $message['text'] ?? '');
+            if (preg_match('/#OP-(\d+)/i', $caption, $m)) {
+                $order = OtherPaymentOrder::with('project')->find((int) $m[1]);
+                $targetType = $order ? 'order' : null;
+            } elseif (preg_match('/#INT-(\d+)/i', $caption, $m)) {
+                $integration = Integration::with('project')->find((int) $m[1]);
+                $targetType = $integration ? 'integration' : null;
+            }
+        }
+
+        if (!$order && !$integration) {
+            $awaiting = Cache::get("tg_awaiting_receipt:{$fromId}");
+            if (is_array($awaiting)) {
+                $aType = $awaiting['type'] ?? (!empty($awaiting['order_id']) ? 'order' : null);
+                $aId = (int) ($awaiting['id'] ?? $awaiting['order_id'] ?? 0);
+                if ($aType === 'integration' && $aId > 0) {
+                    $candidate = Integration::with('project')->find($aId);
+                    if ($candidate && $candidate->status !== 'completed') {
+                        $integration = $candidate;
+                        $targetType = 'integration';
+                    }
+                } elseif ($aType === 'order' && $aId > 0) {
+                    $candidate = OtherPaymentOrder::with('project')->find($aId);
+                    if ($candidate && !in_array($candidate->status, ['paid', 'rejected'], true)) {
+                        $order = $candidate;
+                        $targetType = 'order';
+                    }
+                }
+            }
+        }
+
+        if (!$order && !$integration) {
+            $pendingOrders = OtherPaymentOrder::whereIn('status', ['pending', 'approved'])
+                ->orderByDesc('id')
+                ->limit(6)
+                ->get();
+
+            $pendingIntegrations = Integration::with('project')
+                ->where('status', '!=', 'completed')
+                ->where('kanban_stage', 'ready_for_payment')
+                ->orderByDesc('id')
+                ->limit(6)
+                ->get()
+                ->filter(fn ($int) => TelegramService::getIntegrationAmountDue($int) > 0)
+                ->values();
+
+            $totalPending = $pendingOrders->count() + $pendingIntegrations->count();
+            if ($totalPending === 0) {
+                TelegramService::sendMessage($chatId, "ℹ️ Сейчас нет активных заказов или интеграций, ожидающих оплаты.");
+                return;
+            }
+
+            if ($totalPending === 1) {
+                if ($pendingOrders->count() === 1) {
+                    $order = $pendingOrders->first();
+                    $targetType = 'order';
+                } else {
+                    $integration = $pendingIntegrations->first();
+                    $targetType = 'integration';
+                }
+            } else {
+                $photoToken = bin2hex(random_bytes(5));
+                Cache::put("tg_pending_photo:{$fromId}:{$photoToken}", $fileId, now()->addMinutes(15));
+                $keyboard = [];
+                foreach ($pendingOrders as $pending) {
+                    $amt = number_format((float) $pending->amount, 0, '.', ' ');
+                    $label = "📎 #OP-{$pending->id} — {$pending->recipient} ({$amt} UZS)";
+                    if (mb_strlen($label) > 60) {
+                        $label = mb_substr($label, 0, 57) . '...';
+                    }
+                    $keyboard[] = [
+                        ['text' => $label, 'callback_data' => "attach_rcpt:order:{$pending->id}:{$photoToken}"],
+                    ];
+                }
+                foreach ($pendingIntegrations as $int) {
+                    $amt = number_format(TelegramService::getIntegrationAmountDue($int), 0, '.', ' ');
+                    $curr = strtoupper((string) ($int->currency ?: 'UZS'));
+                    $label = "📎 #INT-{$int->id} — {$int->blogger_name} ({$amt} {$curr})";
+                    if (mb_strlen($label) > 60) {
+                        $label = mb_substr($label, 0, 57) . '...';
+                    }
+                    $keyboard[] = [
+                        ['text' => $label, 'callback_data' => "attach_rcpt:int:{$int->id}:{$photoToken}"],
+                    ];
+                }
+                TelegramService::sendMessage(
+                    $chatId,
+                    "📷 Фото чека получено! Выберите, к какому платежу его прикрепить:",
+                    null,
+                    ['reply_markup' => ['inline_keyboard' => $keyboard]]
+                );
+                return;
+            }
+        }
+
+        if ($targetType === 'order' && $order) {
+            if (in_array($order->status, ['paid', 'rejected'], true)) {
+                $statusLabel = $order->status === 'paid' ? 'уже оплачен' : 'отклонён';
+                TelegramService::sendMessage($chatId, "ℹ️ Заказ <b>#OP-{$order->id}</b> {$statusLabel}.");
+                return;
+            }
+
+            $dataUri = TelegramService::downloadPhotoAsDataUri((string) $fileId);
+            if (!$dataUri) {
+                TelegramService::sendMessage(
+                    $chatId,
+                    "❌ Не удалось загрузить фото чека из Telegram (поддерживаются JPG, PNG, WebP до 12 МБ). Попробуйте отправить фото ещё раз."
+                );
+                return;
+            }
+
+            $order->update(['receipt' => $dataUri]);
+            Cache::forget("tg_awaiting_receipt:{$fromId}");
+            $this->sendReceiptAttachedReadyPrompt($chatId, $order);
+            return;
+        }
+
+        if ($targetType === 'integration' && $integration) {
+            $dataUri = TelegramService::downloadPhotoAsDataUri((string) $fileId);
+            if (!$dataUri) {
+                TelegramService::sendMessage(
+                    $chatId,
+                    "❌ Не удалось загрузить фото чека из Telegram (поддерживаются JPG, PNG, WebP до 12 МБ). Попробуйте отправить фото ещё раз."
+                );
+                return;
+            }
+
+            Cache::put("tg_int_receipt:{$integration->id}", $dataUri, now()->addDays(7));
+            Cache::forget("tg_awaiting_receipt:{$fromId}");
+            $this->sendIntegrationReceiptAttachedReadyPrompt($chatId, $integration);
+        }
+    }
+
+    protected function resolveIntegrationRequisites(Integration $integration): array
+    {
+        $reqs = is_array($integration->requisites) ? $integration->requisites : [];
+        if (empty($reqs['cardNumberOrIban'])) {
+            $reqModel = \App\Models\BloggerRequisite::where('integration_id', $integration->id)->first();
+            if ($reqModel) {
+                $reqs = [
+                    'recipientName' => $reqModel->recipient_name ?: $reqModel->full_name,
+                    'fullName' => $reqModel->full_name,
+                    'cardNumberOrIban' => $reqModel->card_number_or_iban,
+                ];
+            }
+        }
+        return $reqs;
+    }
+
+    protected function sendReceiptAttachedReadyPrompt(string $chatId, OtherPaymentOrder $order): void
+    {
+        $recipient = TelegramService::escape((string) ($order->recipient ?? '—'));
+        $card = TelegramService::escape((string) ($order->card_or_requisites ?? '—'));
+        $purpose = TelegramService::escape((string) ($order->purpose ?? '—'));
+        $amount = number_format((float) ($order->amount ?? 0), 0, '.', ' ');
+
+        $keyboard = [
+            [
+                ['text' => '✅ Оплачено', 'callback_data' => "op_paid:{$order->id}"],
+                ['text' => '❌ Отклонить', 'callback_data' => "op_reject:{$order->id}"],
+            ],
+        ];
+
+        $res = TelegramService::sendMessage(
+            $chatId,
+            "📎 <b>Фото чека прикреплено к заказу #OP-{$order->id}!</b>\n"
+            . "👤 <b>Кому:</b> {$recipient}\n"
+            . "💳 <b>Карта / Реквизиты:</b> <code>{$card}</code>\n"
+            . "💰 <b>Сумма:</b> {$amount} UZS\n"
+            . "🎯 <b>Цель:</b> {$purpose}\n\n"
+            . "Теперь нажмите <b>«✅ Оплачено»</b>, чтобы завершить оплату и автоматически провести её в <b>«Прочие расходы»</b>.",
+            null,
+            ['reply_markup' => ['inline_keyboard' => $keyboard]]
+        );
+
+        if (is_array($res) && !empty($res['result']['message_id'])) {
+            TelegramService::registerOrderNotificationMessage((int) $order->id, $chatId, (int) $res['result']['message_id']);
+        }
+    }
+
+    protected function sendIntegrationReceiptAttachedReadyPrompt(string $chatId, Integration $integration): void
+    {
+        $reqs = $this->resolveIntegrationRequisites($integration);
+        $recipient = TelegramService::escape((string) ($reqs['recipientName'] ?? $reqs['fullName'] ?? $integration->blogger_name ?? '—'));
+        $card = TelegramService::escape((string) ($reqs['cardNumberOrIban'] ?? '—'));
+        $amountDue = TelegramService::getIntegrationAmountDue($integration);
+        $currency = strtoupper((string) ($integration->currency ?: 'UZS'));
+        $purpose = TelegramService::escape(TelegramService::buildIntegrationPaymentPurpose($integration));
+
+        $keyboard = [
+            [
+                ['text' => '✅ Оплачено', 'callback_data' => "int_paid:{$integration->id}"],
+            ],
+        ];
+
+        $res = TelegramService::sendMessage(
+            $chatId,
+            "📎 <b>Фото чека прикреплено к интеграции #INT-{$integration->id}!</b>\n"
+            . "👤 <b>Кому:</b> {$recipient} (" . TelegramService::escape((string) $integration->blogger_name) . ")\n"
+            . "💳 <b>Карта / Счёт:</b> <code>{$card}</code>\n"
+            . "💰 <b>Сумма:</b> " . number_format($amountDue, 0, '.', ' ') . " {$currency}\n"
+            . "🎯 <b>Цель:</b> {$purpose}\n\n"
+            . "Теперь нажмите <b>«✅ Оплачено»</b>, чтобы подтвердить оплату и создать отчёт.",
+            null,
+            ['reply_markup' => ['inline_keyboard' => $keyboard]]
+        );
+
+        if (is_array($res) && !empty($res['result']['message_id'])) {
+            TelegramService::registerTargetNotificationMessage('integration', (int) $integration->id, $chatId, (int) $res['result']['message_id']);
+        }
     }
 }

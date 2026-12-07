@@ -5,6 +5,8 @@ use App\Http\Controllers\Api\BloggerSubmissionController;
 use App\Http\Controllers\Api\BootstrapController;
 use App\Http\Controllers\Api\IntegrationController;
 use App\Http\Controllers\Api\KanbanColumnController;
+use App\Http\Controllers\Api\OneTimePaymentController;
+use App\Http\Controllers\Api\OtherPaymentOrderController;
 use App\Http\Controllers\Api\ProjectController;
 use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\SubdomainController;
@@ -15,6 +17,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Artisan;
 
 Route::get('/auth/me', [AuthController::class, 'me']);
+Route::post('/auth/local-login', [AuthController::class, 'localLogin']);
 Route::post('/auth/migrate-legacy', [AuthController::class, 'migrateLegacy']);
 Route::post('/auth/logout', [AuthController::class, 'logout']);
 Route::get('/auth/sessions', [AuthController::class, 'listSessions']);
@@ -50,6 +53,7 @@ Route::post('/integrations/{integration}/refresh-subscribers', [IntegrationContr
 Route::post('/integrations/{integration}/reset-subscribers-history', [IntegrationController::class, 'resetSubscribersHistory']);
 Route::post('/integrations/{integration}/subscribers-history', [IntegrationController::class, 'addSubscriberHistory']);
 Route::post('/integrations/{integration}/sync-reports', [IntegrationController::class, 'syncReports']);
+Route::post('/integrations/{integration}/pay', [IntegrationController::class, 'pay']);
 Route::put('/integrations/{integration}/slots/{slotNumber}/schedule', [IntegrationController::class, 'updateSlotSchedule']);
 Route::get('/integrations/{integration}/messages', [TelegramChatController::class, 'getMessages']);
 Route::post('/integrations/{integration}/messages', [TelegramChatController::class, 'sendMessage']);
@@ -85,10 +89,16 @@ Route::delete('/blogger-submissions/{id}', [BloggerSubmissionController::class, 
 Route::get('/blogger-requisites', [IntegrationController::class, 'getRequisites']);
 Route::post('/blogger-requisites', [IntegrationController::class, 'saveRequisites']);
 
-Route::get('/bulk-purchases', [\App\Http\Controllers\Api\BulkPurchaseController::class, 'index']);
-Route::post('/bulk-purchases', [\App\Http\Controllers\Api\BulkPurchaseController::class, 'store']);
-Route::post('/bulk-purchases/{bulkPurchase}/allocate', [\App\Http\Controllers\Api\BulkPurchaseController::class, 'allocate']);
-Route::delete('/bulk-purchases/{bulkPurchase}', [\App\Http\Controllers\Api\BulkPurchaseController::class, 'destroy']);
+Route::get('/one-time-payments', [OneTimePaymentController::class, 'index']);
+Route::post('/one-time-payments', [OneTimePaymentController::class, 'store']);
+Route::put('/one-time-payments/{oneTimePayment}', [OneTimePaymentController::class, 'updateStatus']);
+Route::delete('/one-time-payments/{oneTimePayment}', [OneTimePaymentController::class, 'destroy']);
+
+Route::get('/other-payment-orders', [OtherPaymentOrderController::class, 'index']);
+Route::post('/other-payment-orders', [OtherPaymentOrderController::class, 'store']);
+Route::post('/other-payment-orders/{otherPaymentOrder}/pay', [OtherPaymentOrderController::class, 'pay']);
+Route::put('/other-payment-orders/{otherPaymentOrder}', [OtherPaymentOrderController::class, 'update']);
+Route::delete('/other-payment-orders/{otherPaymentOrder}', [OtherPaymentOrderController::class, 'destroy']);
 
 
 

@@ -6,6 +6,11 @@
 import React, { useState } from 'react';
 import { Project, Integration, Report } from '../data/mockData';
 import { Language, translations } from '../translations';
+import {
+  normalizeSearchTokens,
+  matchesSearchTokens,
+  buildProjectSearchHaystack
+} from '../utils/search';
 import { 
   Building2, 
   TrendingUp, 
@@ -15,7 +20,8 @@ import {
   CheckCircle2, 
   Sparkles,
   ShieldCheck,
-  Search
+  Search,
+  X
 } from 'lucide-react';
 
 interface ExecutiveDashboardViewProps {
@@ -73,6 +79,7 @@ export default function ExecutiveDashboardView({
       utilizationPct,
       isOverLimit,
       integrationsCount: activeCampaigns.length,
+      searchHaystack: buildProjectSearchHaystack(project),
     };
   });
 
@@ -84,11 +91,11 @@ export default function ExecutiveDashboardView({
     ? Math.min(100, Math.round((totalPortfolioSpent / totalPortfolioLimit) * 100))
     : 0;
 
-  // Filter projects by search
-  const filteredProjects = projectSummaries.filter((p) =>
-    p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    (p.description && p.description.toLowerCase().includes(searchQuery.toLowerCase()))
-  );
+  // Filter projects by search (null-safe, trimmed multi-token matching)
+  const searchTokens = normalizeSearchTokens(searchQuery);
+  const filteredProjects = searchTokens.length === 0
+    ? projectSummaries
+    : projectSummaries.filter((p) => matchesSearchTokens(p.searchHaystack, searchTokens));
 
   const formatCurrency = (val: number) => {
     return Math.round(val).toLocaleString();
@@ -222,14 +229,31 @@ export default function ExecutiveDashboardView({
 
           {/* Search filter */}
           <div className="relative min-w-[240px]">
-            <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-2.5" />
+            <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-2.5 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchQuery) {
+                  e.stopPropagation();
+                  setSearchQuery('');
+                }
+              }}
               placeholder={lang === 'ru' ? 'Поиск проекта...' : lang === 'uz' ? 'Loyiha qidiruvi...' : 'Search project...'}
-              className="w-full bg-neutral-50 border border-neutral-200 rounded-xl pl-9 pr-4 py-2 text-xs font-medium focus:bg-white focus:border-black focus:outline-hidden transition"
+              aria-label={lang === 'ru' ? 'Поиск проекта' : lang === 'uz' ? 'Loyiha qidiruvi' : 'Search project'}
+              className="w-full bg-neutral-50 border border-neutral-200 rounded-xl pl-9 pr-8 py-2 text-xs font-medium focus:bg-white focus:border-black focus:outline-hidden transition"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-black cursor-pointer"
+                title={lang === 'ru' ? 'Очистить поиск' : lang === 'uz' ? 'Qidiruvni tozalash' : 'Clear search'}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -318,11 +342,26 @@ export default function ExecutiveDashboardView({
           ))}
 
           {filteredProjects.length === 0 && (
-            <div className="col-span-full py-12 text-center text-neutral-400 space-y-2">
+            <div className="col-span-full py-12 text-center text-neutral-400 space-y-2.5">
               <Building2 className="w-8 h-8 mx-auto stroke-1" />
               <p className="text-xs font-semibold">
-                {lang === 'ru' ? 'Проекты не найдены' : lang === 'uz' ? 'Loyihalar topilmadi' : 'No projects found'}
+                {searchTokens.length > 0
+                  ? (lang === 'ru'
+                    ? `Проекты по запросу «${searchQuery.trim()}» не найдены`
+                    : lang === 'uz'
+                      ? `«${searchQuery.trim()}» bo‘yicha loyihalar topilmadi`
+                      : `No projects matching "${searchQuery.trim()}"`)
+                  : (lang === 'ru' ? 'Проекты не найдены' : lang === 'uz' ? 'Loyihalar topilmadi' : 'No projects found')}
               </p>
+              {searchTokens.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-[11px] font-bold transition cursor-pointer"
+                >
+                  {lang === 'ru' ? 'Сбросить поиск' : lang === 'uz' ? 'Qidiruvni tozalash' : 'Reset search'}
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -44,6 +44,7 @@ class ReportController extends Controller
                 'paidSlotsCount' => $report->paid_slots_count,
                 'pricePerSlot' => (float) $report->price_per_slot,
                 'paidAmount' => (float) $report->paid_amount,
+                'commission' => (float) ($report->commission ?? 0),
                 'totalAmount' => (float) $report->total_amount,
                 'comments' => $report->comments ?? '',
                 'slotsConfig' => $report->slots_config ?? [],
@@ -78,6 +79,7 @@ class ReportController extends Controller
                 'comments' => 'nullable|string',
                 'slotsConfig' => 'nullable|array',
                 'amount' => 'required_if:paymentType,other|nullable|numeric|gt:0',
+                'commission' => 'nullable|numeric|min:0|max:1000000000',
                 'receipt' => 'nullable|string',
                 'receipts' => 'nullable|array',
                 'receipts.*' => 'nullable|string',
@@ -136,6 +138,8 @@ class ReportController extends Controller
                 $receiptToStore = json_encode($receipts);
             }
 
+            $commission = max(0, round((float) ($request->input('commission') ?? 0), 2));
+
             $reportData = [
                 'payment_type' => $paymentType,
                 'date' => $request->date,
@@ -143,11 +147,12 @@ class ReportController extends Controller
                 'destination' => $request->destination ?: null,
                 'comments' => $request->comments,
                 'receipt' => $receiptToStore,
+                'commission' => $commission,
                 'created_by' => $createdByName,
             ];
 
             if ($paymentType === 'other') {
-                $amount = $request->input('amount');
+                $amount = round((float) $request->input('amount') + $commission, 2);
                 $reportData['total_amount'] = $amount;
                 $reportData['paid_amount'] = $amount;
                 $reportData['price_per_slot'] = $amount;
@@ -166,24 +171,59 @@ class ReportController extends Controller
                 $reportData['price_per_slot'] = $request->pricePerSlot;
                 $reportData['slots_config'] = $request->slotsConfig;
 
+                $baseTotal = null;
                 if ($request->has('totalAmount') && $request->totalAmount !== null && $request->totalAmount !== '') {
                     $raw = (float) $request->totalAmount;
                     if ($raw > 0) {
-                        $reportData['total_amount'] = (abs($raw - round($raw)) < 0.05) ? round($raw) : round($raw, 2);
+                        $baseTotal = (abs($raw - round($raw)) < 0.05) ? round($raw) : round($raw, 2);
                     }
                 }
+                if ($baseTotal === null && (float) ($request->pricePerSlot ?? 0) > 0) {
+                    $baseTotal = round((float) $request->pricePerSlot * (int) ($request->slotsCount ?? 1), 2);
+                }
+
+                $basePaid = null;
                 if ($request->has('paidAmount') && $request->paidAmount !== null && $request->paidAmount !== '') {
                     $raw = (float) $request->paidAmount;
                     if ($raw > 0) {
-                        $reportData['paid_amount'] = (abs($raw - round($raw)) < 0.05) ? round($raw) : round($raw, 2);
+                        $basePaid = (abs($raw - round($raw)) < 0.05) ? round($raw) : round($raw, 2);
                     }
                 }
-                if ($paymentType === 'full' && empty($reportData['paid_amount']) && !empty($reportData['total_amount'])) {
+                if ($basePaid === null) {
+                    if ($paymentType === 'full' && $baseTotal !== null) {
+                        $basePaid = $baseTotal;
+                    } elseif ((float) ($request->pricePerSlot ?? 0) > 0 && (int) ($request->paidSlotsCount ?? 0) > 0) {
+                        $basePaid = round((float) $request->pricePerSlot * (int) $request->paidSlotsCount, 2);
+                    }
+                }
+
+                if ($baseTotal !== null) {
+                    $reportData['total_amount'] = round($baseTotal + $commission, 2);
+                }
+                if ($basePaid !== null) {
+                    $reportData['paid_amount'] = round($basePaid + $commission, 2);
+                } elseif ($paymentType === 'full' && !empty($reportData['total_amount'])) {
                     $reportData['paid_amount'] = $reportData['total_amount'];
                 }
             }
 
+            if ($commission > 0) {
+                $commNote = 'Комиссия банка: ' . number_format($commission, 0, '.', ' ') . ' UZS';
+                $existingComment = trim((string) ($reportData['comments'] ?? ''));
+                if ($existingComment === '' || !str_contains($existingComment, 'Комиссия банка')) {
+                    $reportData['comments'] = $existingComment !== '' ? "{$existingComment} | {$commNote}" : $commNote;
+                }
+            }
+
             $report = Report::create($reportData);
+
+            if ($request->filled('integrationId')) {
+                $submittedIntId = (int) $request->input('integrationId');
+                if ($submittedIntId > 0) {
+                    \Illuminate\Support\Facades\Cache::forget("tg_int_receipt:{$submittedIntId}");
+                    \Illuminate\Support\Facades\Cache::forget("tg_int_commission:{$submittedIntId}");
+                }
+            }
 
             $cabinetToken = null;
 
@@ -507,6 +547,7 @@ class ReportController extends Controller
                 'paidSlotsCount' => $report->paid_slots_count,
                 'pricePerSlot' => (float) $report->price_per_slot,
                 'paidAmount' => (float) $report->paid_amount,
+                'commission' => (float) ($report->commission ?? 0),
                 'totalAmount' => (float) $report->total_amount,
                 'comments' => $report->comments ?? '',
                 'slotsConfig' => $report->slots_config ?? [],
@@ -728,6 +769,7 @@ class ReportController extends Controller
                 'paidSlotsCount' => $report->paid_slots_count,
                 'pricePerSlot' => (float) $report->price_per_slot,
                 'paidAmount' => (float) $report->paid_amount,
+                'commission' => (float) ($report->commission ?? 0),
                 'totalAmount' => (float) $report->total_amount,
                 'comments' => $report->comments ?? '',
                 'slotsConfig' => $report->slots_config ?? [],

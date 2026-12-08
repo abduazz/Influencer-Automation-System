@@ -21,6 +21,7 @@ use Illuminate\Support\Carbon;
  * @property int|null $paid_slots_count
  * @property float|null $price_per_slot
  * @property float|null $paid_amount
+ * @property float|null $commission
  * @property float|null $total_amount
  * @property string|null $comments
  * @property array|null $slots_config
@@ -51,6 +52,7 @@ class Report extends Model
         'paid_slots_count',
         'price_per_slot',
         'paid_amount',
+        'commission',
         'total_amount',
         'comments',
         'slots_config',
@@ -66,6 +68,7 @@ class Report extends Model
         'date' => 'date',
         'price_per_slot' => 'decimal:2',
         'paid_amount' => 'decimal:2',
+        'commission' => 'decimal:2',
         'total_amount' => 'decimal:2',
         'slots_count' => 'integer',
         'paid_slots_count' => 'integer',

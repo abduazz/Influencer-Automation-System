@@ -82,7 +82,6 @@ import {
   updateOtherPaymentOrder,
   deleteOtherPaymentOrder,
   payOtherPaymentOrder,
-  payIntegration,
 } from './services/api';
 
 import {
@@ -289,6 +288,8 @@ export default function App() {
     paidAmount?: number | '';
     comments?: string;
     integrationId?: string;
+    receipts?: string[];
+    commission?: number | '';
   } | null>(null);
 
   // Check if current URL route is for external Blogger Requisites form
@@ -990,20 +991,36 @@ export default function App() {
       }
     }
 
+    const dealSlots = deal.slotsCount && Number(deal.slotsCount) > 0 ? Number(deal.slotsCount) : 1;
+    const dealTotal =
+      deal.totalAmount && Number(deal.totalAmount) > 0
+        ? Number(deal.totalAmount)
+        : (deal.pricePerSlot && Number(deal.pricePerSlot) > 0 ? Number(deal.pricePerSlot) * dealSlots : undefined);
+    const dealPrice =
+      deal.pricePerSlot && Number(deal.pricePerSlot) > 0
+        ? Number(deal.pricePerSlot)
+        : (dealTotal ? Math.round(dealTotal / dealSlots) : undefined);
+
+    const dealProjectName = projects.find((p) => String(p.id) === String(deal.projectId))?.name;
+    const autoPurpose = `Оплата интеграции: ${deal.bloggerName} (${deal.platform}, ${dealSlots} сл.${dealProjectName ? `, проект «${dealProjectName}»` : ''})`;
+    const fullComments = requisitesNote ? `${autoPurpose} | ${requisitesNote}` : autoPurpose;
+
     setReportsInitialState({
       projectId: deal.projectId,
       bloggerName: deal.bloggerName,
-      paymentType: undefined,
+      paymentType: 'full',
       platform: deal.platform,
-      pricePerSlot: deal.pricePerSlot && Number(deal.pricePerSlot) > 0 ? Number(deal.pricePerSlot) : undefined,
-      slotsCount: deal.slotsCount || 5,
-      paidSlotsCount: deal.paidSlotsCount && Number(deal.paidSlotsCount) > 0 ? Number(deal.paidSlotsCount) : (deal.slotsCount || 5),
+      pricePerSlot: dealPrice,
+      slotsCount: dealSlots,
+      paidSlotsCount: dealSlots,
       bloggerPageLink,
       destination: deal.referralLink || '',
-      comments: requisitesNote,
-      totalAmount: deal.totalAmount && Number(deal.totalAmount) > 0 ? Number(deal.totalAmount) : (deal.pricePerSlot && Number(deal.pricePerSlot) > 0 ? (Number(deal.pricePerSlot) * (deal.slotsCount || 1)) : undefined),
-      paidAmount: deal.paidAmount && Number(deal.paidAmount) > 0 ? Number(deal.paidAmount) : (deal.pricePerSlot && Number(deal.pricePerSlot) > 0 ? (Number(deal.pricePerSlot) * (deal.paidSlotsCount || deal.slotsCount || 1)) : undefined),
+      comments: fullComments,
+      totalAmount: dealTotal,
+      paidAmount: dealTotal,
       integrationId: deal.id,
+      receipts: deal.pendingReceipt ? [deal.pendingReceipt] : undefined,
+      commission: deal.pendingCommission && Number(deal.pendingCommission) > 0 ? Number(deal.pendingCommission) : undefined,
     });
     setActiveTab('reports');
   };
@@ -1233,6 +1250,7 @@ export default function App() {
       date?: string;
       projectId?: string | null;
       comments?: string | null;
+      commission?: number;
       createExpenseReport?: boolean;
       lang?: string;
     }
@@ -1866,26 +1884,6 @@ export default function App() {
                 bloggerRequisitesList={bloggerRequisitesList}
                 lang={lang}
                 onPayOrder={handlePayOtherPaymentOrder}
-                onPayIntegration={async (id, payload) => {
-                  const res = await payIntegration(id, payload);
-                  if (res.integration) {
-                    setIntegrations((prev) =>
-                      prev.map((item) => (String(item.id) === String(id) ? { ...item, ...res.integration } : item))
-                    );
-                  }
-                  if (res.report) {
-                    setReports((prev) => [
-                      res.report,
-                      ...prev.filter((r) => String(r.id) !== String(res.report.id)),
-                    ]);
-                  }
-                  showToast(
-                    lang === 'ru'
-                      ? 'Оплата интеграции подтверждена и отчёт создан!'
-                      : 'Integratsiya to‘lovi tasdiqlandi va hisobot yaratildi!'
-                  );
-                  return res;
-                }}
                 onUpdateOrder={async (id, payload) => {
                   const updated = await updateOtherPaymentOrder(id, payload);
                   setOtherPaymentOrders((prev) => prev.map((o) => (String(o.id) === String(id) ? updated : o)));

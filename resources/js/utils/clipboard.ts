@@ -1,4 +1,27 @@
 /**
+ * Extract pure card/account digits (no spaces/hyphens) for one-click banking paste.
+ */
+export function extractCleanCardForCopy(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+
+  // Pure numeric card / account string with optional spaces/hyphens
+  if (/^[\d\s\-]{12,28}$/.test(trimmed)) {
+    const digits = trimmed.replace(/\D+/g, '');
+    if (digits) return digits;
+  }
+
+  // Embedded 16-20 digit card number inside text
+  const embedded = trimmed.match(/(?<!\d)((?:\d[ \-]?){15,19}\d)(?!\d)/);
+  if (embedded?.[1]) {
+    const digits = embedded[1].replace(/\D+/g, '');
+    if (digits.length >= 16) return digits;
+  }
+
+  return trimmed;
+}
+
+/**
  * Utility to reliably copy text to the clipboard across all browsers and devices.
  * Handles modern Clipboard API, HTTP/HTTPS environments, mobile WebViews, and iframe restrictions.
  */

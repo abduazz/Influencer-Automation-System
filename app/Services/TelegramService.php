@@ -117,6 +117,41 @@ class TelegramService
     }
 
     /**
+     * Format a bank card / requisites string for Telegram HTML so tapping <code> copies clean digits.
+     */
+    public static function formatCardForTelegram(?string $raw): string
+    {
+        $trimmed = trim((string) ($raw ?? ''));
+        if ($trimmed === '' || $trimmed === '—') {
+            return '<code>—</code>';
+        }
+
+        // Case 1: Pure card / account number possibly separated by spaces or hyphens -> strip separators
+        if (preg_match('/^[\d\s\-]{12,28}$/', $trimmed)) {
+            $digits = preg_replace('/\D+/', '', $trimmed);
+            if ($digits !== '') {
+                return '<code>' . self::escape($digits) . '</code>';
+            }
+        }
+
+        // Case 2: Mixed requisites text containing a 16-20 digit card number -> isolate pure digits into <code>
+        if (preg_match('/(?<!\d)((?:\d[ \-]?){15,19}\d)(?!\d)/', $trimmed, $m)) {
+            $rawMatch = $m[1];
+            $digits = preg_replace('/\D+/', '', $rawMatch);
+            if (strlen($digits) >= 16) {
+                $rest = trim(preg_replace('/\s{2,}/', ' ', str_replace($rawMatch, '', $trimmed)));
+                $restClean = trim($rest, " \t\n\r\0\x0B-,;:");
+                if ($restClean !== '') {
+                    return '<code>' . self::escape($digits) . '</code> — ' . self::escape($restClean);
+                }
+                return '<code>' . self::escape($digits) . '</code>';
+            }
+        }
+
+        return '<code>' . self::escape($trimmed) . '</code>';
+    }
+
+    /**
      * Enforce Telegram's 1024-character media caption limit safely on UTF-8 boundaries.
      *
      * @return array{0: ?string, 1: bool} [$safeCaption, $isHtml]
@@ -646,6 +681,14 @@ class TelegramService
             $text .= " - {$paymentTypeSuffix}";
         }
         $text .= "\n";
+
+        $commission = (float) ($report->commission ?? 0);
+        if ($commission > 0) {
+            $commLabel = $l === 'ru'
+                ? '🏦 <b>В т.ч. комиссия банка:</b>'
+                : ($l === 'uz' ? '🏦 <b>Shu jumladan bank komissiyasi:</b>' : '🏦 <b>Incl. bank commission:</b>');
+            $text .= "{$commLabel} " . number_format($commission, 0, '.', ' ') . " UZS\n";
+        }
 
         if (!empty($report->comments)) {
             $text .= "{$t['comments']} " . self::escape($report->comments) . "\n";
@@ -1451,7 +1494,7 @@ class TelegramService
         $bloggerName = self::escape((string) ($integration->blogger_name ?? $requisites['bloggerName'] ?? '—'));
         $recipientDisplay = self::escape((string) ($requisites['recipientName'] ?: ($requisites['fullName'] ?? ($integration->blogger_name ?? '—'))));
         $fullName = self::escape((string) ($requisites['fullName'] ?? '—'));
-        $card = self::escape((string) ($requisites['cardNumberOrIban'] ?? '—'));
+        $cardFormatted = self::formatCardForTelegram((string) ($requisites['cardNumberOrIban'] ?? '—'));
         $taxStatus = ($requisites['taxStatus'] ?? '') === 'contract' ? 'Договор (самозанятый/ИП)' : 'Прямой перевод на карту';
         $phone = self::escape((string) ($requisites['phone'] ?? ''));
 
@@ -1466,7 +1509,7 @@ class TelegramService
             $text .= "📁 <b>Проект:</b> " . self::escape((string) $projectName) . "\n";
         }
         $text .= "👤 <b>Кому:</b> {$recipientDisplay} ({$bloggerName})\n";
-        $text .= "💳 <b>Карта / Счёт:</b> <code>{$card}</code>\n";
+        $text .= "💳 <b>Карта / Счёт (нажмите для копирования):</b> {$cardFormatted}\n";
         $text .= "💰 <b>Сумма к оплате:</b> " . number_format($amountDue, 0, '.', ' ') . " {$currency}";
         if ($paidAmount > 0 && $totalAmount > $paidAmount) {
             $text .= " (всего " . number_format($totalAmount, 0, '.', ' ') . ", оплачено " . number_format($paidAmount, 0, '.', ' ') . ")";
@@ -1550,6 +1593,7 @@ class TelegramService
         $keyboard = [
             [
                 ['text' => '✅ Оплачено', 'callback_data' => "int_paid:{$integration->id}"],
+                ['text' => '🏦 + Комиссия', 'callback_data' => "int_comm:{$integration->id}"],
             ],
         ];
         if ($appUrl = self::buildAppUrl('financier_workspace')) {
@@ -1905,12 +1949,12 @@ class TelegramService
         }
 
         $recipient = self::escape((string) ($payment->recipient ?? '—'));
-        $card = self::escape((string) ($payment->card_or_requisites ?? '—'));
+        $cardFormatted = self::formatCardForTelegram((string) ($payment->card_or_requisites ?? '—'));
         $purpose = self::escape((string) ($payment->purpose ?? '—'));
 
         $text = "💸 <b>Одноразовый платёж (#OTP-{$payment->id})</b>\n\n"
             . "👤 <b>Кому:</b> {$recipient}\n"
-            . "💳 <b>Карта / Реквизиты:</b> <code>{$card}</code>\n"
+            . "💳 <b>Карта / Реквизиты:</b> {$cardFormatted}\n"
             . "🎯 <b>Цель:</b> {$purpose}\n";
 
         if (!empty($payment->created_by)) {
@@ -1968,15 +2012,17 @@ class TelegramService
         }
 
         $recipient = self::escape((string) ($requisites['recipientName'] ?? $requisites['fullName'] ?? $integration->blogger_name ?? '—'));
-        $card = self::escape((string) ($requisites['cardNumberOrIban'] ?? '—'));
+        $cardFormatted = self::formatCardForTelegram((string) ($requisites['cardNumberOrIban'] ?? '—'));
         $paidNow = (float) ($report->paid_amount ?? self::getIntegrationAmountDue($integration));
+        $commission = (float) ($report->commission ?? 0);
         $currency = strtoupper((string) ($integration->currency ?: 'UZS'));
         $purpose = self::escape(self::buildIntegrationPaymentPurpose($integration));
 
         $text = "✅ <b>Интеграция оплачена (#INT-{$integration->id})</b>\n\n"
             . "👤 <b>Кому:</b> {$recipient} (" . self::escape((string) $integration->blogger_name) . ")\n"
-            . "💳 <b>На карту / счёт:</b> <code>{$card}</code>\n"
+            . "💳 <b>На карту / счёт:</b> {$cardFormatted}\n"
             . "💰 <b>Сумма:</b> " . number_format($paidNow, 0, '.', ' ') . " {$currency}\n"
+            . ($commission > 0 ? "🏦 <b>В т.ч. комиссия банка:</b> " . number_format($commission, 0, '.', ' ') . " {$currency}\n" : '')
             . "🎯 <b>Цель:</b> {$purpose}\n"
             . "✅ <b>Оплатил:</b> " . self::escape($actorName) . "\n"
             . "📊 <b>Отчёт создан и этап переведён в «Оплачено / В работе»</b>";
@@ -2106,9 +2152,17 @@ class TelegramService
             $text .= "📁 <b>Проект:</b> " . self::escape((string) $order->project->name) . "\n";
         }
         $text .= "👤 <b>Кому:</b> " . self::escape((string) ($order->recipient ?? '—')) . "\n";
-        $text .= "💳 <b>Карта / Реквизиты:</b> <code>" . self::escape((string) ($order->card_or_requisites ?? '—')) . "</code>\n";
+        $text .= "💳 <b>Карта / Реквизиты (нажмите для копирования):</b> " . self::formatCardForTelegram((string) ($order->card_or_requisites ?? '—')) . "\n";
         $text .= "🎯 <b>Цель:</b> " . self::escape((string) ($order->purpose ?? '—')) . "\n";
-        $text .= "💰 <b>Сумма:</b> " . number_format((float) ($order->amount ?? 0), 0, '.', ' ') . " UZS\n";
+        $baseAmount = (float) ($order->amount ?? 0);
+        $commission = (float) ($order->commission ?? 0);
+        if ($commission > 0) {
+            $text .= "💰 <b>Сумма заказа:</b> " . number_format($baseAmount, 0, '.', ' ') . " UZS\n";
+            $text .= "🏦 <b>Комиссия банка:</b> +" . number_format($commission, 0, '.', ' ') . " UZS\n";
+            $text .= "💵 <b>Итого с комиссией:</b> " . number_format($baseAmount + $commission, 0, '.', ' ') . " UZS\n";
+        } else {
+            $text .= "💰 <b>Сумма:</b> " . number_format($baseAmount, 0, '.', ' ') . " UZS\n";
+        }
 
         if (!empty($order->desired_date)) {
             $d = is_string($order->desired_date) ? substr($order->desired_date, 0, 10) : $order->desired_date->format('Y-m-d');
@@ -2136,6 +2190,9 @@ class TelegramService
                 [
                     ['text' => '✅ Оплачено', 'callback_data' => "op_paid:{$order->id}"],
                     ['text' => '❌ Отклонить', 'callback_data' => "op_reject:{$order->id}"],
+                ],
+                [
+                    ['text' => '🏦 + Комиссия банка', 'callback_data' => "op_comm:{$order->id}"],
                 ],
             ];
             if ($appUrl = self::buildPaymentOrdersAppUrl()) {
@@ -2194,11 +2251,17 @@ class TelegramService
             ? "✅ <b>Ваш заказ платежа оплачен (#OP-{$order->id})</b>"
             : "❌ <b>Ваш заказ платежа отклонён (#OP-{$order->id})</b>";
 
+        $baseAmount = (float) ($order->amount ?? 0);
+        $commission = (float) ($order->commission ?? 0);
         $text = "{$header}\n\n"
             . "👤 <b>Кому:</b> " . self::escape((string) ($order->recipient ?? '—')) . "\n"
-            . "💳 <b>Карта / Реквизиты:</b> <code>" . self::escape((string) ($order->card_or_requisites ?? '—')) . "</code>\n"
+            . "💳 <b>Карта / Реквизиты:</b> " . self::formatCardForTelegram((string) ($order->card_or_requisites ?? '—')) . "\n"
             . "🎯 <b>Цель:</b> " . self::escape((string) ($order->purpose ?? '—')) . "\n"
-            . "💰 <b>Сумма:</b> " . number_format((float) ($order->amount ?? 0), 0, '.', ' ') . " UZS\n";
+            . ($commission > 0
+                ? ("💰 <b>Сумма заказа:</b> " . number_format($baseAmount, 0, '.', ' ') . " UZS\n"
+                    . "🏦 <b>Комиссия банка:</b> +" . number_format($commission, 0, '.', ' ') . " UZS\n"
+                    . "💵 <b>Итого с комиссией:</b> " . number_format($baseAmount + $commission, 0, '.', ' ') . " UZS\n")
+                : ("💰 <b>Сумма:</b> " . number_format($baseAmount, 0, '.', ' ') . " UZS\n"));
 
         if ($action === 'paid' && !empty($order->paid_by)) {
             $text .= "💳 <b>Оплатил:</b> " . self::escape((string) $order->paid_by) . "\n";

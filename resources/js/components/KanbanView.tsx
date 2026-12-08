@@ -7,7 +7,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Integration, Project, KanbanColumn, INITIAL_KANBAN_COLUMNS, DealComment, BloggerRequisites } from '../data/mockData';
 import { Language, translations } from '../translations';
 import { getCabinetUrl } from '../utils/url';
-import { copyToClipboard } from '../utils/clipboard';
+import { copyToClipboard, extractCleanCardForCopy } from '../utils/clipboard';
 import { getPlatformBadgeClasses, formatTelegramLink } from '../utils/platform';
 import { cleanAmount, formatPrice, parsePrice } from '../utils/format';
 import {
@@ -2907,7 +2907,7 @@ Bu esa storisda otmetka qilish uchun.
                         <button
                           type="button"
                           onClick={async () => {
-                            await copyToClipboard(editCardNumber.replace(/\s+/g, ''));
+                            await copyToClipboard(extractCleanCardForCopy(editCardNumber));
                             setIsCardCopied(true);
                             setTimeout(() => setIsCardCopied(false), 2000);
                           }}
@@ -3184,7 +3184,26 @@ Bu esa storisda otmetka qilish uchun.
                           </div>
                           <div className="bg-white p-2.5 rounded-xl border border-slate-200">
                             <span className="text-[10px] text-slate-400 font-semibold block">{t.kanbanCardIbanLabel || 'Номер карты / IBAN:'}</span>
-                            <span className="font-mono font-bold text-slate-900">{activeRequisites.cardNumberOrIban || '—'}</span>
+                            {activeRequisites.cardNumberOrIban ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await copyToClipboard(extractCleanCardForCopy(activeRequisites.cardNumberOrIban));
+                                  setIsCardCopied(true);
+                                  setTimeout(() => setIsCardCopied(false), 2000);
+                                }}
+                                className="w-full flex items-center justify-between gap-2 text-left mt-0.5 font-mono font-bold text-slate-900 hover:text-emerald-700 cursor-pointer group"
+                                title={lang === 'ru' ? 'Нажмите, чтобы скопировать карту' : 'Copy card'}
+                              >
+                                <span className="break-all select-all">{activeRequisites.cardNumberOrIban}</span>
+                                <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${isCardCopied ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 group-hover:bg-slate-200'}`}>
+                                  {isCardCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                  <span>{isCardCopied ? (t.copiedBtn || 'Скопировано') : (t.copyBtn || 'Копировать')}</span>
+                                </span>
+                              </button>
+                            ) : (
+                              <span className="font-mono font-bold text-slate-900">—</span>
+                            )}
                           </div>
                           <div className="bg-white p-2.5 rounded-xl border border-slate-200">
                             <span className="text-[10px] text-slate-400 font-semibold block">{t.kanbanPinflTinLabel || 'ПИНФЛ / ИНН:'}</span>

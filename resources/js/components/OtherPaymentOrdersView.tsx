@@ -6,8 +6,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { OtherPaymentOrder, Project, Report } from '../data/mockData';
 import { Language } from '../translations';
-import { copyToClipboard } from '../utils/clipboard';
-import { formatPrice, parsePrice } from '../utils/format';
+import { copyToClipboard, extractCleanCardForCopy } from '../utils/clipboard';
+import { cleanAmount, formatPrice, parsePrice } from '../utils/format';
 import { normalizeSearchTokens, matchesSearchTokens } from '../utils/search';
 import { compressReceiptImage } from '../utils/receipt';
 import {
@@ -73,6 +73,7 @@ interface OtherPaymentOrdersViewProps {
       date?: string;
       projectId?: string | null;
       comments?: string | null;
+      commission?: number;
       createExpenseReport?: boolean;
       lang?: string;
     }
@@ -117,6 +118,7 @@ export default function OtherPaymentOrdersView({
   const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [payProjectId, setPayProjectId] = useState('');
   const [payComment, setPayComment] = useState('');
+  const [payCommission, setPayCommission] = useState<number | ''>('');
   const [payReceipt, setPayReceipt] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
   const [isPaying, setIsPaying] = useState(false);
@@ -137,6 +139,7 @@ export default function OtherPaymentOrdersView({
     setPayDate(new Date().toISOString().slice(0, 10));
     setPayProjectId(order.projectId || '');
     setPayComment(order.comments || '');
+    setPayCommission(order.commission && Number(order.commission) > 0 ? Number(order.commission) : '');
     setPayReceipt(order.receipt || null);
     setPayError(null);
   };
@@ -162,6 +165,7 @@ export default function OtherPaymentOrdersView({
         date: payDate,
         projectId: payProjectId || null,
         comments: payComment.trim() || null,
+        commission: payCommission === '' ? 0 : Math.max(0, cleanAmount(payCommission)),
         createExpenseReport: true,
         lang,
       });
@@ -174,7 +178,7 @@ export default function OtherPaymentOrdersView({
   };
 
   const handleCopyText = async (text: string, key: string) => {
-    await copyToClipboard(text);
+    await copyToClipboard(extractCleanCardForCopy(text));
     setCopiedKey(key);
     setTimeout(() => {
       setCopiedKey((prev) => (prev === key ? null : prev));
@@ -518,8 +522,13 @@ export default function OtherPaymentOrdersView({
 
               <div className="flex flex-col lg:items-end justify-between gap-2 shrink-0">
                 <div className="text-lg font-black text-black">
-                  {formatPrice(order.amount)} <span className="text-xs font-bold text-neutral-500">UZS</span>
+                  {formatPrice((Number(order.amount) || 0) + (Number(order.commission) || 0))} <span className="text-xs font-bold text-neutral-500">UZS</span>
                 </div>
+                {(Number(order.commission) || 0) > 0 && (
+                  <div className="text-[10px] font-bold text-neutral-500">
+                    {formatPrice(order.amount)} + {lang === 'ru' ? 'ком.' : 'kom.'} {formatPrice(order.commission || 0)} UZS
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-2 text-[10px] text-neutral-400 font-medium">
                   {order.createdBy && (
                     <span className="inline-flex items-center gap-1">
@@ -537,28 +546,35 @@ export default function OtherPaymentOrdersView({
             </div>
 
             {/* Card / Requisites Copy Box */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-neutral-50 border border-neutral-200/80 rounded-xl px-3.5 py-2.5">
+            <button
+              type="button"
+              onClick={() => handleCopyText(order.cardOrRequisites, `order-${order.id}`)}
+              title={lang === 'ru' ? 'Нажмите, чтобы скопировать карту без пробелов' : 'Copy card number'}
+              className={`w-full flex flex-col sm:flex-row sm:items-center justify-between gap-2 border rounded-xl px-3.5 py-2.5 text-left transition cursor-pointer ${
+                copiedKey === `order-${order.id}`
+                  ? 'bg-emerald-50 border-emerald-400'
+                  : 'bg-neutral-50 hover:bg-neutral-100 border-neutral-200/80'
+              }`}
+            >
               <div className="min-w-0">
                 <span className="text-[9px] font-bold uppercase tracking-wider text-neutral-400 block">
-                  {lang === 'ru' ? 'Номер карты или реквизиты' : lang === 'uz' ? 'Karta raqami yoki rekvizitlar' : 'Card or Requisites'}
+                  {lang === 'ru' ? 'Номер карты или реквизиты (нажмите, чтобы скопировать)' : lang === 'uz' ? 'Karta raqami yoki rekvizitlar (nusxalash uchun bosing)' : 'Card or Requisites (click to copy)'}
                 </span>
-                <span className="font-mono text-xs font-bold text-neutral-900 whitespace-pre-wrap break-all select-all">
+                <span className="font-mono text-xs sm:text-sm font-black text-neutral-900 whitespace-pre-wrap break-all">
                   {order.cardOrRequisites}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => handleCopyText(order.cardOrRequisites, `order-${order.id}`)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border transition shrink-0 cursor-pointer self-start sm:self-center ${
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border transition shrink-0 self-start sm:self-center ${
                   copiedKey === `order-${order.id}`
                     ? 'bg-emerald-600 border-emerald-600 text-white'
-                    : 'bg-white hover:bg-neutral-100 border-neutral-200 text-neutral-800'
+                    : 'bg-white border-neutral-200 text-neutral-800'
                 }`}
               >
                 {copiedKey === `order-${order.id}` ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedKey === `order-${order.id}` ? (lang === 'ru' ? 'Скопировано' : 'Nusxalandi') : (lang === 'ru' ? 'Копировать' : 'Nusxalash')}</span>
-              </button>
-            </div>
+                <span>{copiedKey === `order-${order.id}` ? (lang === 'ru' ? 'Скопировано!' : 'Nusxalandi!') : (lang === 'ru' ? 'Копировать' : 'Nusxalash')}</span>
+              </span>
+            </button>
 
             {/* Action Row */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-100">
@@ -884,6 +900,35 @@ export default function OtherPaymentOrdersView({
                 </div>
               )}
 
+              {payingOrder.cardOrRequisites && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyText(payingOrder.cardOrRequisites, `modal-order-${payingOrder.id}`)}
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+                    copiedKey === `modal-order-${payingOrder.id}`
+                      ? 'bg-emerald-50 border-emerald-400'
+                      : 'bg-neutral-50 hover:bg-neutral-100 border-neutral-200'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-neutral-400 block">
+                      {lang === 'ru' ? 'Карта / реквизиты (нажмите для копирования)' : 'Karta / rekvizit (nusxalash uchun bosing)'}
+                    </span>
+                    <span className="font-mono text-xs font-black text-neutral-900 break-all">
+                      {payingOrder.cardOrRequisites}
+                    </span>
+                  </div>
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold border shrink-0 ${
+                    copiedKey === `modal-order-${payingOrder.id}`
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-white border-neutral-200 text-neutral-800'
+                  }`}>
+                    {copiedKey === `modal-order-${payingOrder.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === `modal-order-${payingOrder.id}` ? (lang === 'ru' ? 'Скопировано!' : 'Nusxalandi!') : (lang === 'ru' ? 'Копировать' : 'Nusxalash')}</span>
+                  </span>
+                </button>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold text-neutral-700 mb-1">
@@ -910,6 +955,50 @@ export default function OtherPaymentOrdersView({
                       <option key={p.id} value={p.id}>{p.name}</option>
                     ))}
                   </select>
+                </div>
+              </div>
+
+              {/* Bank Commission */}
+              <div className="bg-neutral-50 border border-neutral-200/80 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-neutral-700">
+                    {lang === 'ru' ? 'Комиссия банка (UZS)' : lang === 'uz' ? 'Bank komissiyasi (UZS)' : 'Bank Commission (UZS)'}
+                  </label>
+                  <div className="flex items-center gap-1">
+                    {[
+                      { label: '0', value: 0 },
+                      { label: '+0.5%', value: Math.round((Number(payingOrder.amount) || 0) * 0.005) },
+                      { label: '+1%', value: Math.round((Number(payingOrder.amount) || 0) * 0.01) },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setPayCommission(preset.value === 0 ? '' : preset.value)}
+                        className="px-2 py-0.5 rounded bg-white hover:bg-neutral-100 border border-neutral-200 text-[10px] font-bold text-neutral-700 cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={payCommission === '' ? '' : formatPrice(payCommission)}
+                  onChange={(e) => {
+                    const val = parsePrice(e.target.value);
+                    setPayCommission(val === '' ? '' : Math.max(0, Number(val)));
+                  }}
+                  placeholder="0"
+                  className="w-full px-3 py-2 bg-white border border-neutral-200 focus:border-black rounded-lg text-xs font-bold text-black focus:outline-none"
+                />
+                <div className="flex items-center justify-between text-[11px] pt-1 border-t border-neutral-200/70">
+                  <span className="text-neutral-500 font-medium">
+                    {lang === 'ru' ? 'Итого с комиссией:' : lang === 'uz' ? 'Komissiya bilan jami:' : 'Total with commission:'}
+                  </span>
+                  <span className="font-black text-black tabular-nums">
+                    {formatPrice((Number(payingOrder.amount) || 0) + (Number(payCommission) || 0))} UZS
+                  </span>
                 </div>
               </div>
 

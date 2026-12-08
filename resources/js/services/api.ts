@@ -881,6 +881,7 @@ export function updateOtherPaymentOrder(
     desiredDate: string | null;
     priority: 'normal' | 'urgent';
     comments: string | null;
+    commission: number;
     status: OtherPaymentOrder['status'];
     reportId: string | null;
     lang: string;
@@ -904,6 +905,7 @@ export function payIntegration(
     receipt?: string | null;
     date?: string;
     comments?: string | null;
+    commission?: number;
     lang?: string;
   }
 ): Promise<{ integration: Integration; report: Report }> {
@@ -920,6 +922,7 @@ export function payOtherPaymentOrder(
     date?: string;
     projectId?: string | null;
     comments?: string | null;
+    commission?: number;
     createExpenseReport?: boolean;
     lang?: string;
   }

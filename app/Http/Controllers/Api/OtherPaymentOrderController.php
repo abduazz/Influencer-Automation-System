@@ -128,6 +128,7 @@ class OtherPaymentOrderController extends Controller
             'desiredDate' => 'nullable|date',
             'priority' => 'nullable|string|in:normal,urgent',
             'comments' => 'nullable|string|max:2000',
+            'commission' => 'nullable|numeric|min:0|max:1000000000',
             'status' => 'nullable|string|in:pending,approved,paid,rejected',
             'reportId' => 'nullable|exists:reports,id',
             'lang' => 'nullable|string|in:ru,uz,en',
@@ -163,6 +164,9 @@ class OtherPaymentOrderController extends Controller
         if (array_key_exists('comments', $validated)) {
             $updates['comments'] = $validated['comments'] !== null ? trim((string) $validated['comments']) : null;
         }
+        if (array_key_exists('commission', $validated)) {
+            $updates['commission'] = max(0, round((float) ($validated['commission'] ?? 0), 2));
+        }
         if (array_key_exists('reportId', $validated)) {
             $updates['report_id'] = $validated['reportId'];
         }
@@ -182,6 +186,7 @@ class OtherPaymentOrderController extends Controller
                 $result = self::completePaidOrder($otherPaymentOrder, $resolvedReceipt, $actorName ?: 'Financier', [
                     'projectId' => array_key_exists('projectId', $updates) ? $updates['projectId'] : $otherPaymentOrder->project_id,
                     'comments' => array_key_exists('comments', $updates) ? $updates['comments'] : null,
+                    'commission' => array_key_exists('commission', $updates) ? $updates['commission'] : $otherPaymentOrder->commission,
                     'lang' => $validated['lang'] ?? 'ru',
                     'createExpenseReport' => true,
                     'notify' => true,
@@ -234,6 +239,7 @@ class OtherPaymentOrderController extends Controller
             'date' => 'nullable|date',
             'projectId' => 'nullable|exists:projects,id',
             'comments' => 'nullable|string|max:2000',
+            'commission' => 'nullable|numeric|min:0|max:1000000000',
             'createExpenseReport' => 'nullable|boolean',
             'lang' => 'nullable|string|in:ru,uz,en',
         ]);
@@ -266,6 +272,7 @@ class OtherPaymentOrderController extends Controller
             'projectId' => array_key_exists('projectId', $validated) ? $validated['projectId'] : $otherPaymentOrder->project_id,
             'hasProjectOverride' => array_key_exists('projectId', $validated),
             'comments' => $validated['comments'] ?? null,
+            'commission' => array_key_exists('commission', $validated) ? $validated['commission'] : $otherPaymentOrder->commission,
             'createExpenseReport' => $shouldCreateReport,
             'lang' => $validated['lang'] ?? 'ru',
             'notify' => true,
@@ -313,6 +320,11 @@ class OtherPaymentOrderController extends Controller
         $shouldCreateReport = array_key_exists('createExpenseReport', $options)
             ? (bool) $options['createExpenseReport']
             : true;
+        $commission = (array_key_exists('commission', $options) && $options['commission'] !== null)
+            ? max(0, round((float) $options['commission'], 2))
+            : max(0, round((float) ($order->commission ?? 0), 2));
+        $baseAmount = (float) ($order->amount ?? 0);
+        $totalWithCommission = round($baseAmount + $commission, 2);
         $createdReport = null;
 
         if ($shouldCreateReport && !$order->report_id) {
@@ -326,6 +338,9 @@ class OtherPaymentOrderController extends Controller
 
             $reportComments = trim(
                 "Заказ #OP-{$order->id} | Кому: {$order->recipient} | Реквизиты: {$order->card_or_requisites}"
+                . ($commission > 0
+                    ? ' | Заказ: ' . number_format($baseAmount, 0, '.', ' ') . ' UZS + Комиссия банка: ' . number_format($commission, 0, '.', ' ') . ' UZS'
+                    : '')
                 . ($extraComment !== '' ? ' | ' . $extraComment : '')
             );
 
@@ -336,9 +351,10 @@ class OtherPaymentOrderController extends Controller
                 'destination' => $order->purpose,
                 'comments' => $reportComments,
                 'receipt' => $receipt,
-                'total_amount' => $order->amount,
-                'paid_amount' => $order->amount,
-                'price_per_slot' => $order->amount,
+                'total_amount' => $totalWithCommission,
+                'paid_amount' => $totalWithCommission,
+                'commission' => $commission,
+                'price_per_slot' => $totalWithCommission,
                 'slots_count' => 1,
                 'paid_slots_count' => 1,
                 'created_by' => $actorName,
@@ -348,6 +364,7 @@ class OtherPaymentOrderController extends Controller
 
         $orderUpdates = [
             'status' => 'paid',
+            'commission' => $commission,
             'receipt' => $receipt,
             'paid_by' => $order->paid_by ?: $actorName,
             'paid_at' => $order->paid_at ?: now(),
@@ -414,6 +431,7 @@ class OtherPaymentOrderController extends Controller
             'paidSlotsCount' => $createdReport->paid_slots_count,
             'pricePerSlot' => (float) $createdReport->price_per_slot,
             'paidAmount' => (float) $createdReport->paid_amount,
+            'commission' => (float) ($createdReport->commission ?? 0),
             'totalAmount' => (float) $createdReport->total_amount,
             'comments' => $createdReport->comments ?? '',
             'slotsConfig' => $createdReport->slots_config ?? [],
@@ -450,6 +468,8 @@ class OtherPaymentOrderController extends Controller
             'cardOrRequisites' => $order->card_or_requisites,
             'purpose' => $order->purpose,
             'amount' => (float) $order->amount,
+            'commission' => (float) ($order->commission ?? 0),
+            'totalWithCommission' => round((float) $order->amount + (float) ($order->commission ?? 0), 2),
             'desiredDate' => $order->desired_date ? $order->desired_date->format('Y-m-d') : null,
             'priority' => $order->priority ?? 'normal',
             'comments' => $order->comments,

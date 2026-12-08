@@ -95,6 +95,9 @@ class IntegrationController extends Controller
             'pendingReceipt' => $integration->kanban_stage === 'ready_for_payment'
                 ? Cache::get("tg_int_receipt:{$integration->id}")
                 : null,
+            'pendingCommission' => $integration->kanban_stage === 'ready_for_payment'
+                ? (float) Cache::get("tg_int_commission:{$integration->id}", 0)
+                : 0,
             'createdAt' => $integration->created_at ? $integration->created_at->toISOString() : null,
             'updatedAt' => $integration->updated_at ? $integration->updated_at->toISOString() : null,
         ];
@@ -1247,6 +1250,7 @@ class IntegrationController extends Controller
             'receipt' => 'nullable|string',
             'date' => 'nullable|date',
             'comments' => 'nullable|string|max:2000',
+            'commission' => 'nullable|numeric|min:0|max:1000000000',
             'lang' => 'nullable|string|in:ru,uz,en',
         ]);
 
@@ -1276,13 +1280,20 @@ class IntegrationController extends Controller
             ], 422);
         }
 
+        $cachedCommission = (float) Cache::get("tg_int_commission:{$integration->id}", 0);
+        $commission = array_key_exists('commission', $validated) && $validated['commission'] !== null
+            ? max(0, round((float) $validated['commission'], 2))
+            : max(0, round($cachedCommission, 2));
+
         $result = self::completePaidIntegration($integration, $receipt, $actorName, [
             'date' => $validated['date'] ?? null,
             'comments' => $validated['comments'] ?? null,
+            'commission' => $commission,
             'lang' => $validated['lang'] ?? 'ru',
         ]);
 
         Cache::forget("tg_int_receipt:{$integration->id}");
+        Cache::forget("tg_int_commission:{$integration->id}");
 
         return response()->json([
             'integration' => $this->formatIntegration($result['integration']),
@@ -1316,6 +1327,10 @@ class IntegrationController extends Controller
         $isRemaining = ($alreadyPaid > 0 && $total > $alreadyPaid);
         $paymentType = $isRemaining ? 'remaining' : 'full';
         $amountDue = $isRemaining ? max(0, $total - $alreadyPaid) : $total;
+        $commission = (array_key_exists('commission', $options) && $options['commission'] !== null)
+            ? max(0, round((float) $options['commission'], 2))
+            : 0.0;
+        $totalWithCommission = round($amountDue + $commission, 2);
         $paySlotsNow = $isRemaining ? max(1, $slotsCount - $paidSlotsBefore) : $slotsCount;
         $pricePerSlot = (float) ($integration->price_per_slot ?: ($slotsCount > 0 ? round($total / $slotsCount, 2) : $amountDue));
 
@@ -1339,6 +1354,7 @@ class IntegrationController extends Controller
             "Цель: {$autoPurpose}",
             $recipient !== '' ? "Кому: {$recipient}" : null,
             $card !== '' ? "Карта/счёт: {$card}" : null,
+            $commission > 0 ? ('Комиссия банка: ' . number_format($commission, 0, '.', ' ') . ' UZS') : null,
             $extraComment !== '' ? $extraComment : null,
         ]);
 
@@ -1353,8 +1369,9 @@ class IntegrationController extends Controller
             'slots_count' => $isRemaining ? 0 : $slotsCount,
             'paid_slots_count' => $paySlotsNow,
             'price_per_slot' => $pricePerSlot,
-            'total_amount' => $amountDue,
-            'paid_amount' => $amountDue,
+            'total_amount' => $totalWithCommission,
+            'paid_amount' => $totalWithCommission,
+            'commission' => $commission,
             'comments' => implode(' | ', $commentParts),
             'slots_config' => $integration->slots_config,
             'receipt' => $receipt,

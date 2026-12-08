@@ -1543,7 +1543,14 @@ export default function ReportsFeedView({
                             </span>
                           </div>
                         ) : (
-                          <span>{formatPrice(rep.totalAmount)} UZS</span>
+                          <div className="flex flex-col items-end">
+                            <span>{formatPrice(rep.totalAmount)} UZS</span>
+                            {Number(rep.commission || 0) > 0 && (
+                              <span className="text-[9px] font-semibold text-neutral-400">
+                                +{formatPrice(Number(rep.commission))} {lang === 'ru' ? 'ком.' : 'kom.'}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
 
@@ -1752,6 +1759,11 @@ export default function ReportsFeedView({
                     ) : (
                       <>
                         {formatPrice(rep.totalAmount)} <span className="text-[10px] font-bold text-neutral-400">UZS</span>
+                        {Number(rep.commission || 0) > 0 && (
+                          <span className="block text-[9px] font-semibold text-neutral-400">
+                            {lang === 'ru' ? 'в т.ч. ком.' : 'kom.'} {formatPrice(Number(rep.commission))} UZS
+                          </span>
+                        )}
                       </>
                     )}
                   </div>
@@ -1916,6 +1928,12 @@ export default function ReportsFeedView({
                   <span>{formatPrice(selectedReport.totalAmount)}</span>
                   <span className="text-xs font-bold text-neutral-400">UZS</span>
                 </div>
+                {Number(selectedReport.commission || 0) > 0 && (
+                  <div className="mt-1 text-[11px] font-bold text-neutral-500">
+                    {lang === 'ru' ? 'В т.ч. комиссия банка:' : lang === 'uz' ? 'Shu jumladan bank komissiyasi:' : 'Incl. bank commission:'}{' '}
+                    <span className="text-neutral-800">{formatPrice(Number(selectedReport.commission))} UZS</span>
+                  </div>
+                )}
 
                 {selectedReport.paymentType !== 'other' && (
                   <div className="mt-3 pt-3 border-t border-neutral-200/70 grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-left">

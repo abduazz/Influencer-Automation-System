@@ -6,7 +6,7 @@
 import React, { useState, useMemo } from 'react';
 import { BloggerRequisites, Integration, Project } from '../data/mockData';
 import { Language, translations } from '../translations';
-import { copyToClipboard } from '../utils/clipboard';
+import { copyToClipboard, extractCleanCardForCopy } from '../utils/clipboard';
 import { 
   FileText, 
   Search, 
@@ -145,7 +145,7 @@ export default function BloggerRequisitesDirectoryView({
   }, [pendingIntegrations, searchQuery]);
 
   const handleCopyCard = async (req: BloggerRequisites) => {
-    await copyToClipboard((req.cardNumberOrIban || '').replace(/\s+/g, ''));
+    await copyToClipboard(extractCleanCardForCopy(req.cardNumberOrIban));
     setCopiedId(`card-${req.id}`);
     setTimeout(() => setCopiedId(null), 2000);
   };
@@ -521,14 +521,21 @@ export default function BloggerRequisitesDirectoryView({
                       </div>
 
                       {/* Card Number & Copy */}
-                      <div className="flex items-center justify-between gap-3 bg-white/5 p-2.5 rounded-lg border border-white/10">
+                      <div
+                        onClick={() => handleCopyCard(req)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleCopyCard(req); } }}
+                        title={lang === 'ru' ? 'Нажмите, чтобы скопировать без пробелов' : 'Copy card number'}
+                        className="flex items-center justify-between gap-3 bg-white/5 hover:bg-white/10 p-2.5 rounded-lg border border-white/10 transition cursor-pointer"
+                      >
                         <span className="font-mono text-base font-extrabold tracking-wider text-white select-all">
                           {formatCardDisplay(req.cardNumberOrIban)}
                         </span>
 
                         <button
                           type="button"
-                          onClick={() => handleCopyCard(req)}
+                          onClick={(e) => { e.stopPropagation(); handleCopyCard(req); }}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white text-slate-900 hover:bg-slate-100 active:bg-slate-200 rounded-lg text-xs font-bold transition cursor-pointer shrink-0 shadow-xs"
                         >
                           {copiedId === `card-${req.id}` ? (

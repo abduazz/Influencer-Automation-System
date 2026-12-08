@@ -13,7 +13,7 @@ import {
   Report,
 } from '../data/mockData';
 import { Language } from '../translations';
-import { copyToClipboard } from '../utils/clipboard';
+import { copyToClipboard, extractCleanCardForCopy } from '../utils/clipboard';
 import { cleanAmount, formatPrice, parsePrice } from '../utils/format';
 import { getPlatformBadgeClasses } from '../utils/platform';
 import { normalizeSearchTokens, matchesSearchTokens } from '../utils/search';
@@ -27,7 +27,6 @@ import {
   Search,
   X,
   Upload,
-  FilePlus,
   Building2,
   User,
   Calendar,
@@ -54,6 +53,7 @@ interface FinancierWorkspaceViewProps {
       date?: string;
       projectId?: string | null;
       comments?: string | null;
+      commission?: number;
       createExpenseReport?: boolean;
       lang?: string;
     }
@@ -79,15 +79,6 @@ interface FinancierWorkspaceViewProps {
     lang?: string;
   }) => Promise<OtherPaymentOrder>;
   onMarkOneTimePaid: (id: string) => Promise<OneTimePayment>;
-  onPayIntegration?: (
-    id: string,
-    payload: {
-      receipt?: string | null;
-      date?: string;
-      comments?: string | null;
-      lang?: string;
-    }
-  ) => Promise<{ integration: Integration; report: Report }>;
   onNavigateToBloggerReport?: (
     integration: Integration,
     paymentType: 'full' | 'remaining'
@@ -106,7 +97,6 @@ export default function FinancierWorkspaceView({
   onUpdateOrder,
   onCreateOrderFromOneTime,
   onMarkOneTimePaid,
-  onPayIntegration,
   onNavigateToBloggerReport,
 }: FinancierWorkspaceViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -118,6 +108,7 @@ export default function FinancierWorkspaceView({
   const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [payProjectId, setPayProjectId] = useState('');
   const [payComment, setPayComment] = useState('');
+  const [payCommission, setPayCommission] = useState<number | ''>('');
   const [payReceipt, setPayReceipt] = useState<string | null>(null);
   const [createExpenseReport, setCreateExpenseReport] = useState(true);
   const [payError, setPayError] = useState<string | null>(null);
@@ -142,21 +133,6 @@ export default function FinancierWorkspaceView({
     requisites: BloggerRequisites;
   } | null>(null);
 
-  // Pay Integration & Mandatory Receipt Modal state
-  const [payingIntegration, setPayingIntegration] = useState<{
-    integration: Integration;
-    projectName: string;
-    requisites: BloggerRequisites | null;
-    amountDue: number;
-    paymentType: 'full' | 'remaining';
-    autoPurpose: string;
-  } | null>(null);
-  const [intPayDate, setIntPayDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [intPayComment, setIntPayComment] = useState('');
-  const [intPayReceipt, setIntPayReceipt] = useState<string | null>(null);
-  const [intPayError, setIntPayError] = useState<string | null>(null);
-  const [isPayingInt, setIsPayingInt] = useState(false);
-
   const buildIntegrationAutoPurpose = (
     integration: Integration,
     projectName: string,
@@ -179,7 +155,6 @@ export default function FinancierWorkspaceView({
         setRejectingOrder(null);
         setConvertingOtp(null);
         setViewingRequisites(null);
-        setPayingIntegration(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -190,6 +165,12 @@ export default function FinancierWorkspaceView({
     await copyToClipboard(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+  };
+
+  const handleCopyCard = async (raw: string | null | undefined, key: string) => {
+    const clean = extractCleanCardForCopy(raw);
+    if (!clean) return;
+    await handleCopy(clean, key);
   };
 
   // Requisites lookup map by integrationId
@@ -332,6 +313,7 @@ export default function FinancierWorkspaceView({
         const hay = [
           order.id,
           order.formattedId,
+          `#OP-${order.id}`,
           `#${order.id}`,
           order.recipient,
           order.cardOrRequisites,
@@ -366,6 +348,8 @@ export default function FinancierWorkspaceView({
       if (searchTokens.length > 0) {
         const hay = [
           row.integration.id,
+          `#INT-${row.integration.id}`,
+          `#${row.integration.id}`,
           row.integration.bloggerName,
           row.integration.platform,
           row.projectName,
@@ -403,58 +387,12 @@ export default function FinancierWorkspaceView({
     });
   }, [receiptsPendingOrders, projectFilter, searchTokens]);
 
-  const openIntegrationPayModal = (row: {
-    integration: Integration;
-    projectName: string;
-    requisites: BloggerRequisites | null;
-    amountDue: number;
-    paymentType: 'full' | 'remaining';
-  }) => {
-    setPayingIntegration({
-      ...row,
-      autoPurpose: buildIntegrationAutoPurpose(row.integration, row.projectName, row.paymentType),
-    });
-    setIntPayDate(new Date().toISOString().slice(0, 10));
-    setIntPayComment('');
-    setIntPayReceipt(row.integration.pendingReceipt || null);
-    setIntPayError(null);
-  };
-
-  const handleConfirmIntegrationPay = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!payingIntegration || !onPayIntegration) return;
-    if (!intPayReceipt) {
-      setIntPayError(
-        lang === 'ru'
-          ? 'Обязательно прикрепите фото чека, чтобы отметить интеграцию оплаченной.'
-          : lang === 'uz'
-            ? 'To‘lovni tasdiqlash uchun chek rasmini yuklash majburiy.'
-            : 'Receipt photo is required to mark as paid.'
-      );
-      return;
-    }
-    try {
-      setIsPayingInt(true);
-      setIntPayError(null);
-      await onPayIntegration(payingIntegration.integration.id, {
-        receipt: intPayReceipt,
-        date: intPayDate,
-        comments: intPayComment.trim() || null,
-        lang,
-      });
-      setPayingIntegration(null);
-    } catch (err: any) {
-      setIntPayError(err?.message || 'Ошибка при проведении оплаты');
-    } finally {
-      setIsPayingInt(false);
-    }
-  };
-
   const openPayModal = (order: OtherPaymentOrder) => {
     setPayingOrder(order);
     setPayDate(new Date().toISOString().slice(0, 10));
     setPayProjectId(order.projectId || '');
     setPayComment(order.comments || '');
+    setPayCommission(order.commission && Number(order.commission) > 0 ? Number(order.commission) : '');
     setPayReceipt(order.receipt || null);
     setCreateExpenseReport(true);
     setPayError(null);
@@ -481,6 +419,7 @@ export default function FinancierWorkspaceView({
         date: payDate,
         projectId: payProjectId || null,
         comments: payComment.trim() || null,
+        commission: payCommission === '' ? 0 : Math.max(0, cleanAmount(payCommission)),
         createExpenseReport: payingOrder.status === 'paid' ? true : createExpenseReport,
         lang,
       });
@@ -732,8 +671,8 @@ export default function FinancierWorkspaceView({
                       </span>
                     )}
                     {order.projectName && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-neutral-100 text-neutral-700 border border-neutral-200">
-                        <FolderKanban className="w-2.5 h-2.5" />
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs sm:text-[13px] font-black bg-neutral-100 text-neutral-900 border border-neutral-300">
+                        <FolderKanban className="w-3.5 h-3.5 text-neutral-600" />
                         {order.projectName}
                       </span>
                     )}
@@ -777,23 +716,30 @@ export default function FinancierWorkspaceView({
 
               {/* Card Copy + Quick Actions Row */}
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-1.5 pt-1.5 border-t border-neutral-100">
-                <div className="flex items-center justify-between gap-2 bg-neutral-50 border border-neutral-200/80 rounded-md px-2.5 py-1 flex-1 min-w-0">
-                  <span className="font-mono text-[11px] font-bold text-neutral-900 whitespace-pre-wrap break-all select-all min-w-0">
+                <button
+                  type="button"
+                  onClick={() => handleCopyCard(order.cardOrRequisites, `fin-order-${order.id}`)}
+                  title={lang === 'ru' ? 'Нажмите в любом месте, чтобы скопировать номер карты без пробелов' : 'Click to copy card number'}
+                  className={`flex items-center justify-between gap-2 border rounded-md px-2.5 py-1.5 flex-1 min-w-0 text-left transition cursor-pointer ${
+                    copiedKey === `fin-order-${order.id}`
+                      ? 'bg-emerald-50 border-emerald-400'
+                      : 'bg-neutral-50 hover:bg-neutral-100 border-neutral-200/80'
+                  }`}
+                >
+                  <span className="font-mono text-[12px] font-black text-neutral-900 whitespace-pre-wrap break-all min-w-0">
                     {order.cardOrRequisites}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(order.cardOrRequisites, `fin-order-${order.id}`)}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border transition shrink-0 cursor-pointer ${
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border transition shrink-0 ${
                       copiedKey === `fin-order-${order.id}`
                         ? 'bg-emerald-600 border-emerald-600 text-white'
-                        : 'bg-white hover:bg-neutral-100 border-neutral-200 text-neutral-800'
+                        : 'bg-white border-neutral-200 text-neutral-800'
                     }`}
                   >
                     {copiedKey === `fin-order-${order.id}` ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
-                    <span>{copiedKey === `fin-order-${order.id}` ? (lang === 'ru' ? 'Скопировано' : 'Nusxalandi') : (lang === 'ru' ? 'Копировать' : 'Nusxalash')}</span>
-                  </button>
-                </div>
+                    <span>{copiedKey === `fin-order-${order.id}` ? (lang === 'ru' ? 'Скопировано!' : 'Nusxalandi!') : (lang === 'ru' ? 'Копировать' : 'Nusxalash')}</span>
+                  </span>
+                </button>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <button
@@ -834,9 +780,6 @@ export default function FinancierWorkspaceView({
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                 <div className="space-y-0.5 min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[10px] font-black px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-900 border border-indigo-200">
-                      #INT-{integration.id}
-                    </span>
                     <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-indigo-100/80 text-indigo-900">
                       {lang === 'ru' ? 'Интеграция • Канбан' : lang === 'uz' ? 'Integratsiya • Kanban' : 'Integration • Kanban'}
                     </span>
@@ -844,8 +787,8 @@ export default function FinancierWorkspaceView({
                       {integration.platform}
                     </span>
                     {projectName && (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-neutral-100 text-neutral-700 border border-neutral-200">
-                        <FolderKanban className="w-2.5 h-2.5" />
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs sm:text-[13px] font-black bg-neutral-100 text-neutral-900 border border-neutral-300">
+                        <FolderKanban className="w-3.5 h-3.5 text-neutral-600" />
                         {projectName}
                       </span>
                     )}
@@ -896,7 +839,12 @@ export default function FinancierWorkspaceView({
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-1.5 pt-1.5 border-t border-neutral-100">
                 {requisites ? (
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-indigo-50/40 border border-indigo-200/80 rounded-md px-2.5 py-1 flex-1 min-w-0">
-                    <div className="min-w-0 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCard(requisites.cardNumberOrIban, `fin-req-${integration.id}`)}
+                      title={lang === 'ru' ? 'Нажмите, чтобы скопировать номер карты без пробелов' : 'Click to copy card number'}
+                      className="min-w-0 space-y-0.5 text-left flex-1 cursor-pointer group"
+                    >
                       <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                         <span className="font-black text-indigo-950">{requisites.fullName}</span>
                         <span className="px-1 py-0 rounded bg-white border border-indigo-200 text-[9px] font-bold text-indigo-800">
@@ -911,23 +859,23 @@ export default function FinancierWorkspaceView({
                           </span>
                         )}
                       </div>
-                      <div className="font-mono text-[11px] font-bold text-neutral-900 break-all select-all">
+                      <div className="font-mono text-[12px] font-black text-neutral-900 group-hover:text-emerald-700 break-all transition">
                         {requisites.cardNumberOrIban}
                       </div>
-                    </div>
+                    </button>
 
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleCopy((requisites.cardNumberOrIban || '').replace(/\s+/g, ''), `fin-req-${integration.id}`)}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border transition cursor-pointer ${
+                        onClick={() => handleCopyCard(requisites.cardNumberOrIban, `fin-req-${integration.id}`)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[10px] font-bold border transition cursor-pointer ${
                           copiedKey === `fin-req-${integration.id}`
                             ? 'bg-emerald-600 border-emerald-600 text-white'
                             : 'bg-white hover:bg-neutral-100 border-neutral-200 text-neutral-800'
                         }`}
                       >
                         {copiedKey === `fin-req-${integration.id}` ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
-                        <span>{copiedKey === `fin-req-${integration.id}` ? (lang === 'ru' ? 'Скопировано' : 'Nusxalandi') : (lang === 'ru' ? 'Карта' : 'Karta')}</span>
+                        <span>{copiedKey === `fin-req-${integration.id}` ? (lang === 'ru' ? 'Скопировано!' : 'Nusxalandi!') : (lang === 'ru' ? 'Карта' : 'Karta')}</span>
                       </button>
 
                       <button
@@ -960,38 +908,16 @@ export default function FinancierWorkspaceView({
                   </div>
                 )}
 
-                {(onPayIntegration || onNavigateToBloggerReport) && (
+                {onNavigateToBloggerReport && (
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {onPayIntegration && amountDue > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => openIntegrationPayModal({ integration, projectName, requisites, amountDue, paymentType })}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition cursor-pointer"
-                      >
-                        <Receipt className="w-3 h-3" />
-                        <span>{lang === 'ru' ? 'Оплатить / прикрепить чек' : lang === 'uz' ? 'To‘lash / chek biriktirish' : 'Pay & Attach Receipt'}</span>
-                      </button>
-                    )}
-                    {onNavigateToBloggerReport && (
-                      <button
-                        type="button"
-                        onClick={() => onNavigateToBloggerReport(integration, paymentType)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
-                          onPayIntegration && amountDue > 0
-                            ? 'bg-neutral-100 hover:bg-neutral-200 text-neutral-800'
-                            : 'bg-black hover:bg-neutral-900 text-white'
-                        }`}
-                      >
-                        <FilePlus className="w-3 h-3" />
-                        <span>
-                          {onPayIntegration && amountDue > 0
-                            ? (lang === 'ru' ? 'Форма отчёта' : 'Hisobot shakli')
-                            : paymentType === 'remaining'
-                              ? (lang === 'ru' ? 'Доплатить и прикрепить чек' : 'Qoldiqni to‘lash va chek biriktirish')
-                              : (lang === 'ru' ? 'Оплатить и создать отчёт' : 'To‘lash va hisobot yaratish')}
-                        </span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => onNavigateToBloggerReport(integration, paymentType)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>{lang === 'ru' ? 'Оплатить' : lang === 'uz' ? 'To‘lash' : 'Pay'}</span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -1045,23 +971,30 @@ export default function FinancierWorkspaceView({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 bg-neutral-50 border border-neutral-200/80 rounded-md px-2.5 py-1">
-              <span className="font-mono text-[11px] font-bold text-neutral-900 whitespace-pre-wrap break-all select-all min-w-0">
+            <button
+              type="button"
+              onClick={() => handleCopyCard(item.cardOrRequisites, `fin-otp-${item.id}`)}
+              title={lang === 'ru' ? 'Нажмите, чтобы скопировать без пробелов' : 'Copy'}
+              className={`w-full flex items-center justify-between gap-2 border rounded-md px-2.5 py-1.5 text-left transition cursor-pointer ${
+                copiedKey === `fin-otp-${item.id}`
+                  ? 'bg-emerald-50 border-emerald-400'
+                  : 'bg-neutral-50 hover:bg-neutral-100 border-neutral-200/80'
+              }`}
+            >
+              <span className="font-mono text-[12px] font-black text-neutral-900 whitespace-pre-wrap break-all min-w-0">
                 {item.cardOrRequisites}
               </span>
-              <button
-                type="button"
-                onClick={() => handleCopy(item.cardOrRequisites, `fin-otp-${item.id}`)}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border transition shrink-0 cursor-pointer ${
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border transition shrink-0 ${
                   copiedKey === `fin-otp-${item.id}`
                     ? 'bg-emerald-600 border-emerald-600 text-white'
-                    : 'bg-white hover:bg-neutral-100 border-neutral-200 text-neutral-800'
+                    : 'bg-white border-neutral-200 text-neutral-800'
                 }`}
               >
                 {copiedKey === `fin-otp-${item.id}` ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
-                <span>{copiedKey === `fin-otp-${item.id}` ? (lang === 'ru' ? 'Скопировано' : 'Nusxalandi') : (lang === 'ru' ? 'Копировать' : 'Nusxalash')}</span>
-              </button>
-            </div>
+                <span>{copiedKey === `fin-otp-${item.id}` ? (lang === 'ru' ? 'Скопировано!' : 'Nusxalandi!') : (lang === 'ru' ? 'Копировать' : 'Nusxalash')}</span>
+              </span>
+            </button>
           </div>
         ))}
 
@@ -1158,6 +1091,36 @@ export default function FinancierWorkspaceView({
                 </div>
               )}
 
+              {/* Quick card copy inside modal */}
+              {payingOrder.cardOrRequisites && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyCard(payingOrder.cardOrRequisites, `fin-modal-order-${payingOrder.id}`)}
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+                    copiedKey === `fin-modal-order-${payingOrder.id}`
+                      ? 'bg-emerald-50 border-emerald-400'
+                      : 'bg-neutral-50 hover:bg-neutral-100 border-neutral-200'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-neutral-400 block">
+                      {lang === 'ru' ? 'Карта / реквизиты (нажмите для копирования)' : 'Karta / rekvizit (nusxalash uchun bosing)'}
+                    </span>
+                    <span className="font-mono text-xs font-black text-neutral-900 break-all">
+                      {payingOrder.cardOrRequisites}
+                    </span>
+                  </div>
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold border shrink-0 ${
+                    copiedKey === `fin-modal-order-${payingOrder.id}`
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-white border-neutral-200 text-neutral-800'
+                  }`}>
+                    {copiedKey === `fin-modal-order-${payingOrder.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === `fin-modal-order-${payingOrder.id}` ? (lang === 'ru' ? 'Скопировано!' : 'Nusxalandi!') : (lang === 'ru' ? 'Копировать' : 'Nusxalash')}</span>
+                  </span>
+                </button>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold text-neutral-700 mb-1">
@@ -1184,6 +1147,50 @@ export default function FinancierWorkspaceView({
                       <option key={p.id} value={p.id}>{p.name}</option>
                     ))}
                   </select>
+                </div>
+              </div>
+
+              {/* Bank Commission */}
+              <div className="bg-neutral-50 border border-neutral-200/80 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-neutral-700">
+                    {lang === 'ru' ? 'Комиссия банка (UZS)' : lang === 'uz' ? 'Bank komissiyasi (UZS)' : 'Bank Commission (UZS)'}
+                  </label>
+                  <div className="flex items-center gap-1">
+                    {[
+                      { label: '0', value: 0 },
+                      { label: '+0.5%', value: Math.round((Number(payingOrder.amount) || 0) * 0.005) },
+                      { label: '+1%', value: Math.round((Number(payingOrder.amount) || 0) * 0.01) },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setPayCommission(preset.value === 0 ? '' : preset.value)}
+                        className="px-2 py-0.5 rounded bg-white hover:bg-neutral-100 border border-neutral-200 text-[10px] font-bold text-neutral-700 cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={payCommission === '' ? '' : formatPrice(payCommission)}
+                  onChange={(e) => {
+                    const val = parsePrice(e.target.value);
+                    setPayCommission(val === '' ? '' : Math.max(0, Number(val)));
+                  }}
+                  placeholder="0"
+                  className="w-full px-3 py-2 bg-white border border-neutral-200 focus:border-black rounded-lg text-xs font-bold text-black focus:outline-none"
+                />
+                <div className="flex items-center justify-between text-[11px] pt-1 border-t border-neutral-200/70">
+                  <span className="text-neutral-500 font-medium">
+                    {lang === 'ru' ? 'Итого с комиссией:' : lang === 'uz' ? 'Komissiya bilan jami:' : 'Total with commission:'}
+                  </span>
+                  <span className="font-black text-black tabular-nums">
+                    {formatPrice((Number(payingOrder.amount) || 0) + (Number(payCommission) || 0))} UZS
+                  </span>
                 </div>
               </div>
 
@@ -1471,8 +1478,26 @@ export default function FinancierWorkspaceView({
             <div className="p-5 overflow-y-auto space-y-3 text-xs">
               <div className="bg-neutral-50 rounded-xl p-3.5 border border-neutral-200/80 space-y-2">
                 <div>
-                  <span className="text-[10px] font-bold uppercase text-neutral-400 block">Карта / Счёт</span>
-                  <span className="font-mono font-bold text-black select-all">{viewingRequisites.requisites.cardNumberOrIban}</span>
+                  <span className="text-[10px] font-bold uppercase text-neutral-400 block mb-1">Карта / Счёт</span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyCard(viewingRequisites.requisites.cardNumberOrIban, `fin-view-req-${viewingRequisites.integration.id}`)}
+                    className={`w-full flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${
+                      copiedKey === `fin-view-req-${viewingRequisites.integration.id}`
+                        ? 'bg-emerald-50 border-emerald-400'
+                        : 'bg-white hover:bg-neutral-100 border-neutral-200'
+                    }`}
+                  >
+                    <span className="font-mono font-bold text-black break-all">{viewingRequisites.requisites.cardNumberOrIban}</span>
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                      copiedKey === `fin-view-req-${viewingRequisites.integration.id}`
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-neutral-50 border-neutral-200 text-neutral-700'
+                    }`}>
+                      {copiedKey === `fin-view-req-${viewingRequisites.integration.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedKey === `fin-view-req-${viewingRequisites.integration.id}` ? 'Скопировано!' : 'Копировать'}</span>
+                    </span>
+                  </button>
                 </div>
                 {viewingRequisites.requisites.bankName && (
                   <div>
@@ -1549,159 +1574,6 @@ export default function FinancierWorkspaceView({
                 {lang === 'ru' ? 'Закрыть' : 'Yopish'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: PAY INTEGRATION WITH MANDATORY RECEIPT */}
-      {payingIntegration && (
-        <div
-          onClick={() => setPayingIntegration(null)}
-          className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl shadow-2xl border border-neutral-200 w-full max-w-md my-auto overflow-hidden text-left"
-          >
-            <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between bg-neutral-50/50">
-              <div>
-                <h3 className="font-black text-sm text-black">
-                  {lang === 'ru'
-                    ? `Оплата интеграции #INT-${payingIntegration.integration.id}`
-                    : `Integratsiya to‘lovi #INT-${payingIntegration.integration.id}`}
-                </h3>
-                <p className="text-[11px] text-neutral-500">
-                  {payingIntegration.integration.bloggerName} • {formatPrice(payingIntegration.amountDue)} {payingIntegration.integration.currency || 'UZS'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPayingIntegration(null)}
-                className="p-1.5 rounded-lg text-neutral-400 hover:text-black hover:bg-neutral-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleConfirmIntegrationPay} className="p-6 space-y-4">
-              {intPayError && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
-                  {intPayError}
-                </div>
-              )}
-
-              <div className="p-3 rounded-xl bg-neutral-50 border border-neutral-200/80 space-y-1.5 text-xs">
-                <div>
-                  <span className="text-neutral-400 font-bold">{lang === 'ru' ? 'Кому / карта:' : 'Kimga / karta:'}</span>{' '}
-                  <span className="font-bold text-black">
-                    {payingIntegration.requisites?.recipientName || payingIntegration.requisites?.fullName || payingIntegration.integration.bloggerName}
-                  </span>
-                  {payingIntegration.requisites?.cardNumberOrIban && (
-                    <div className="font-mono text-[11px] font-bold text-neutral-800 mt-0.5 select-all break-all">
-                      {payingIntegration.requisites.cardNumberOrIban}
-                    </div>
-                  )}
-                </div>
-                <div>
-                  <span className="text-neutral-400 font-bold">{lang === 'ru' ? 'Цель (авто):' : 'Maqsad:'}</span>{' '}
-                  <span className="text-neutral-800 font-medium">{payingIntegration.autoPurpose}</span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-neutral-700 mb-1">
-                  {lang === 'ru' ? 'Дата оплаты' : 'To‘lov sanasi'}
-                </label>
-                <input
-                  type="date"
-                  value={intPayDate}
-                  onChange={(e) => setIntPayDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 focus:border-black rounded-xl text-xs font-medium focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-neutral-700 mb-1">
-                  {lang === 'ru' ? 'Фото чека (обязательно) *' : lang === 'uz' ? 'Chek rasmi (majburiy) *' : 'Receipt photo (required) *'}
-                </label>
-                {intPayReceipt ? (
-                  <div className="relative rounded-xl overflow-hidden border border-emerald-300 bg-emerald-50/40 p-2 flex items-center justify-between gap-2">
-                    <img src={intPayReceipt} alt="Receipt" className="h-16 w-16 object-cover rounded-lg border border-neutral-200" />
-                    <span className="text-xs font-bold text-emerald-700 flex-1">
-                      {lang === 'ru' ? 'Фото чека прикреплено' : lang === 'uz' ? 'Chek rasmi yuklandi' : 'Receipt photo attached'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setIntPayReceipt(null)}
-                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    <label className="flex items-center justify-center gap-2 p-3 border border-dashed border-amber-400 hover:border-black rounded-xl bg-amber-50/40 hover:bg-neutral-50 cursor-pointer text-xs font-bold text-neutral-700 transition">
-                      <Upload className="w-4 h-4 text-amber-700" />
-                      <span>{lang === 'ru' ? 'Загрузить фото чека' : lang === 'uz' ? 'Chek rasmini yuklash' : 'Upload receipt photo'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const file = e.target.files?.[0];
-                          if (!file) return;
-                          try {
-                            const dataUri = await compressReceiptImage(file);
-                            setIntPayReceipt(dataUri);
-                            setIntPayError(null);
-                          } catch (err: any) {
-                            setIntPayError(err?.message || 'Ошибка загрузки чека');
-                          }
-                        }}
-                      />
-                    </label>
-                    <p className="text-[11px] font-medium text-amber-700">
-                      {lang === 'ru'
-                        ? 'Без фото чека кнопка «Оплачено» недоступна.'
-                        : lang === 'uz'
-                          ? 'Chek rasmisiz «To‘landi» tugmasini bosib bo‘lmaydi.'
-                          : 'Receipt photo is required to enable Paid.'}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-neutral-700 mb-1">
-                  {lang === 'ru' ? 'Комментарий (необязательно)' : 'Izoh'}
-                </label>
-                <input
-                  type="text"
-                  value={intPayComment}
-                  onChange={(e) => setIntPayComment(e.target.value)}
-                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 focus:border-black rounded-xl text-xs font-medium focus:outline-none"
-                />
-              </div>
-
-              <div className="flex gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setPayingIntegration(null)}
-                  className="flex-1 py-2.5 border border-neutral-200 hover:bg-neutral-100 rounded-xl text-xs font-bold text-neutral-700 cursor-pointer"
-                >
-                  {lang === 'ru' ? 'Отмена' : 'Bekor qilish'}
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPayingInt || !intPayReceipt}
-                  title={!intPayReceipt ? (lang === 'ru' ? 'Сначала прикрепите фото чека' : 'Avval chek rasmini yuklang') : undefined}
-                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-600/40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
-                >
-                  {isPayingInt && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{lang === 'ru' ? 'Оплачено' : lang === 'uz' ? 'To‘landi' : 'Paid'}</span>
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

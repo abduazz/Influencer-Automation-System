@@ -100,6 +100,8 @@ export interface OtherPaymentOrder {
   cardOrRequisites: string;
   purpose: string;
   amount: number;
+  commission?: number;
+  totalWithCommission?: number;
   desiredDate?: string | null;
   priority: 'normal' | 'urgent' | string;
   comments?: string | null;
@@ -188,6 +190,7 @@ export interface Integration {
   bloggerCabinetToken?: string;
   requisites?: BloggerRequisites;
   pendingReceipt?: string | null;
+  pendingCommission?: number;
   slotsConfig?: SlotConfig[];
   comments?: string | DealComment[];
   subscribersCount?: number | null;
@@ -211,6 +214,7 @@ export interface Report {
   paidSlotsCount: number | null;
   pricePerSlot: number | null;
   paidAmount: number;
+  commission?: number;
   totalAmount: number; // calculated
   comments: string;
   slotsConfig?: SlotConfig[];

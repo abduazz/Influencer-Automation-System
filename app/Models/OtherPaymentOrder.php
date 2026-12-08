@@ -17,6 +17,7 @@ class OtherPaymentOrder extends Model
         'card_or_requisites',
         'purpose',
         'amount',
+        'commission',
         'desired_date',
         'priority',
         'comments',
@@ -30,6 +31,7 @@ class OtherPaymentOrder extends Model
 
     protected $casts = [
         'amount' => 'float',
+        'commission' => 'float',
         'desired_date' => 'date:Y-m-d',
         'paid_at' => 'datetime',
     ];

@@ -95,7 +95,6 @@ interface ReportsViewProps {
     comments?: string;
     integrationId?: string;
     receipts?: string[];
-    commission?: number | '';
   } | null;
   onClearInitialState?: () => void;
   currentUserName?: string;
@@ -185,7 +184,6 @@ export default function ReportsView({
   const [paidSlotsCount, setPaidSlotsCount] = useState<number>(3);
   const [pricePerSlot, setPricePerSlot] = useState<number | ''>('');
   const [otherAmount, setOtherAmount] = useState<number | ''>('');
-  const [commission, setCommission] = useState<number | ''>('');
   const [comments, setComments] = useState<string>('');
   const [totalAmount, setTotalAmount] = useState<number | ''>('');
   const [paidAmount, setPaidAmount] = useState<number | ''>('');
@@ -482,9 +480,6 @@ export default function ReportsView({
       }
       if (initialState.receipts && initialState.receipts.length > 0) {
         setReceipts(initialState.receipts);
-      }
-      if (initialState.commission !== undefined && Number(initialState.commission) > 0) {
-        setCommission(Number(initialState.commission));
       }
 
       // Auto-fill any missing blogger data from database
@@ -1020,7 +1015,6 @@ export default function ReportsView({
       destination: destination.trim(),
       comments,
       paymentType,
-      commission: commission === '' ? 0 : Math.max(0, cleanAmount(commission)),
       receipt: receipts.length > 0 ? (receipts.length === 1 ? receipts[0] : JSON.stringify(receipts)) : null,
       receipts,
       lang,
@@ -1122,7 +1116,6 @@ export default function ReportsView({
       setPaidSlotsCount(3);
       setPricePerSlot('');
       setOtherAmount('');
-      setCommission('');
       setTotalAmount('');
       setPaidAmount('');
       setComments('');
@@ -1529,52 +1522,6 @@ export default function ReportsView({
                               <p className="text-red-600 text-[11px] font-extrabold mt-1 animate-in fade-in">
                                 {amountError}
                               </p>
-                            )}
-                          </div>
-
-                          {/* Bank Commission for "other" */}
-                          <div className="bg-neutral-50 border border-neutral-200/80 rounded-lg p-2.5 space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-[9px] font-bold text-neutral-500 uppercase tracking-wide">
-                                {lang === 'ru' ? 'Комиссия банка (UZS)' : lang === 'uz' ? 'Bank komissiyasi (UZS)' : 'Bank Commission (UZS)'}
-                              </label>
-                              <div className="flex items-center gap-1">
-                                {[
-                                  { label: '0', value: 0 },
-                                  { label: '+0.5%', value: Math.round((Number(otherAmount) || 0) * 0.005) },
-                                  { label: '+1%', value: Math.round((Number(otherAmount) || 0) * 0.01) },
-                                ].map((preset) => (
-                                  <button
-                                    key={preset.label}
-                                    type="button"
-                                    onClick={() => setCommission(preset.value === 0 ? '' : preset.value)}
-                                    className="px-1.5 py-0.5 rounded bg-white hover:bg-neutral-100 border border-neutral-200 text-[9px] font-bold text-neutral-700 cursor-pointer"
-                                  >
-                                    {preset.label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              value={commission === '' ? '' : formatPrice(commission)}
-                              placeholder="0"
-                              onChange={(e) => {
-                                const val = parsePrice(e.target.value);
-                                setCommission(val === '' ? '' : Math.max(0, Number(val)));
-                              }}
-                              className="w-full px-2.5 py-1 bg-white border border-neutral-200 focus:border-black rounded-md text-[11px] font-bold text-black focus:outline-none"
-                            />
-                            {(Number(otherAmount) > 0 || Number(commission) > 0) && (
-                              <div className="flex items-center justify-between text-[10px] pt-1 border-t border-neutral-200/70">
-                                <span className="text-neutral-500 font-semibold">
-                                  {lang === 'ru' ? 'Итого с комиссией:' : lang === 'uz' ? 'Komissiya bilan jami:' : 'Total w/ commission:'}
-                                </span>
-                                <span className="font-black text-black tabular-nums">
-                                  {formatPrice((Number(otherAmount) || 0) + (Number(commission) || 0))} UZS
-                                </span>
-                              </div>
                             )}
                           </div>
                         </div>
@@ -2045,64 +1992,6 @@ export default function ReportsView({
                               </div>
                             </div>
                           )}
-
-                          {/* Bank Commission for Integration Payment */}
-                          <div className="bg-neutral-50 border border-neutral-200/80 rounded-lg p-2.5 space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-[9px] font-bold text-neutral-500 uppercase tracking-wide">
-                                {lang === 'ru' ? 'Комиссия банка (UZS)' : lang === 'uz' ? 'Bank komissiyasi (UZS)' : 'Bank Commission (UZS)'}
-                              </label>
-                              {(() => {
-                                const baseForFee =
-                                  paymentType === 'remaining'
-                                    ? cleanAmount(paidSlotsCount * (Number(pricePerSlot) || 0))
-                                    : (Number(paidAmount) || Number(totalAmount) || 0);
-                                return (
-                                  <div className="flex items-center gap-1">
-                                    {[
-                                      { label: '0', value: 0 },
-                                      { label: '+0.5%', value: Math.round(baseForFee * 0.005) },
-                                      { label: '+1%', value: Math.round(baseForFee * 0.01) },
-                                    ].map((preset) => (
-                                      <button
-                                        key={preset.label}
-                                        type="button"
-                                        onClick={() => setCommission(preset.value === 0 ? '' : preset.value)}
-                                        className="px-1.5 py-0.5 rounded bg-white hover:bg-neutral-100 border border-neutral-200 text-[9px] font-bold text-neutral-700 cursor-pointer"
-                                      >
-                                        {preset.label}
-                                      </button>
-                                    ))}
-                                  </div>
-                                );
-                              })()}
-                            </div>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              value={commission === '' ? '' : formatPrice(commission)}
-                              placeholder="0"
-                              onChange={(e) => {
-                                const val = parsePrice(e.target.value);
-                                setCommission(val === '' ? '' : Math.max(0, Number(val)));
-                              }}
-                              className="w-full px-2.5 py-1 bg-white border border-neutral-200 focus:border-black rounded-md text-[11px] font-bold text-black focus:outline-none"
-                            />
-                            {Number(commission) > 0 && (
-                              <div className="flex items-center justify-between text-[10px] pt-1 border-t border-neutral-200/70">
-                                <span className="text-neutral-500 font-semibold">
-                                  {lang === 'ru' ? 'Итого с комиссией:' : lang === 'uz' ? 'Komissiya bilan jami:' : 'Total w/ commission:'}
-                                </span>
-                                <span className="font-black text-black tabular-nums">
-                                  {formatPrice(
-                                    (paymentType === 'remaining'
-                                      ? cleanAmount(paidSlotsCount * (Number(pricePerSlot) || 0))
-                                      : (Number(totalAmount) || 0)) + (Number(commission) || 0)
-                                  )} UZS
-                                </span>
-                              </div>
-                            )}
-                          </div>
                         </>
                       )}
 

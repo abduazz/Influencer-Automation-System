@@ -53,7 +53,7 @@ interface FinancierWorkspaceViewProps {
       date?: string;
       projectId?: string | null;
       comments?: string | null;
-      commission?: number;
+      amount?: number;
       createExpenseReport?: boolean;
       lang?: string;
     }
@@ -108,7 +108,7 @@ export default function FinancierWorkspaceView({
   const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [payProjectId, setPayProjectId] = useState('');
   const [payComment, setPayComment] = useState('');
-  const [payCommission, setPayCommission] = useState<number | ''>('');
+  const [payAmount, setPayAmount] = useState<number | ''>('');
   const [payReceipt, setPayReceipt] = useState<string | null>(null);
   const [createExpenseReport, setCreateExpenseReport] = useState(true);
   const [payError, setPayError] = useState<string | null>(null);
@@ -334,7 +334,7 @@ export default function FinancierWorkspaceView({
   const filteredNewOneTime = useMemo(() => {
     return newOneTimePayments.filter((item) => {
       if (searchTokens.length === 0) return true;
-      const hay = [item.id, item.formattedId, `#${item.id}`, item.recipient, item.cardOrRequisites, item.purpose]
+      const hay = [item.id, item.formattedId, `#${item.id}`, item.recipient, item.cardOrRequisites, item.purpose, item.createdBy]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
@@ -352,6 +352,7 @@ export default function FinancierWorkspaceView({
           `#${row.integration.id}`,
           row.integration.bloggerName,
           row.integration.platform,
+          row.integration.createdBy,
           row.projectName,
           row.requisites?.fullName,
           row.requisites?.cardNumberOrIban,
@@ -392,7 +393,7 @@ export default function FinancierWorkspaceView({
     setPayDate(new Date().toISOString().slice(0, 10));
     setPayProjectId(order.projectId || '');
     setPayComment(order.comments || '');
-    setPayCommission(order.commission && Number(order.commission) > 0 ? Number(order.commission) : '');
+    setPayAmount(order.amount ?? '');
     setPayReceipt(order.receipt || null);
     setCreateExpenseReport(true);
     setPayError(null);
@@ -419,7 +420,7 @@ export default function FinancierWorkspaceView({
         date: payDate,
         projectId: payProjectId || null,
         comments: payComment.trim() || null,
-        commission: payCommission === '' ? 0 : Math.max(0, cleanAmount(payCommission)),
+        amount: payAmount === '' || Number(payAmount) <= 0 ? payingOrder.amount : cleanAmount(payAmount),
         createExpenseReport: payingOrder.status === 'paid' ? true : createExpenseReport,
         lang,
       });
@@ -706,9 +707,9 @@ export default function FinancierWorkspaceView({
                     {formatPrice(order.amount)} <span className="text-[10px] font-bold text-neutral-400">UZS</span>
                   </div>
                   {order.createdBy && (
-                    <span className="inline-flex items-center gap-1 text-[10px] text-neutral-400 font-medium">
-                      <User className="w-2.5 h-2.5" />
-                      {order.createdBy}
+                    <span className="inline-flex items-center gap-1 text-[10px] text-neutral-500 font-semibold">
+                      <User className="w-2.5 h-2.5 text-neutral-400" />
+                      <span>{lang === 'ru' ? 'Создал:' : lang === 'uz' ? 'Yaratdi:' : 'Created by:'} {order.createdBy}</span>
                     </span>
                   )}
                 </div>
@@ -832,6 +833,12 @@ export default function FinancierWorkspaceView({
                   <div className="text-sm sm:text-base font-black text-indigo-700 tabular-nums">
                     {formatPrice(amountDue)} <span className="text-[10px] font-bold">UZS</span>
                   </div>
+                  {integration.createdBy && (
+                    <span className="inline-flex items-center gap-1 text-[10px] text-neutral-500 font-semibold">
+                      <User className="w-2.5 h-2.5 text-neutral-400" />
+                      <span>{lang === 'ru' ? 'Создал:' : lang === 'uz' ? 'Yaratdi:' : 'Created by:'} {integration.createdBy}</span>
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -943,6 +950,12 @@ export default function FinancierWorkspaceView({
                 </div>
                 <div className="text-[13px] font-black text-black leading-snug">{item.recipient}</div>
                 <p className="text-[11px] text-neutral-600 font-medium leading-snug whitespace-pre-wrap">{item.purpose}</p>
+                {item.createdBy && (
+                  <div className="inline-flex items-center gap-1 text-[10px] text-neutral-500 font-semibold pt-0.5">
+                    <User className="w-2.5 h-2.5 text-neutral-400" />
+                    <span>{lang === 'ru' ? 'Создал:' : lang === 'uz' ? 'Yaratdi:' : 'Created by:'} {item.createdBy}</span>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -1022,6 +1035,11 @@ export default function FinancierWorkspaceView({
               <p className="text-[11px] text-neutral-600 leading-snug">{order.purpose}</p>
               <div className="text-xs font-black text-black tabular-nums">
                 {formatPrice(order.amount)} UZS
+                {order.createdBy && (
+                  <span className="text-[10px] font-semibold text-neutral-500 ml-2">
+                    • {lang === 'ru' ? 'Создал:' : lang === 'uz' ? 'Yaratdi:' : 'Created by:'} {order.createdBy}
+                  </span>
+                )}
                 {order.paidBy && (
                   <span className="text-[10px] font-medium text-neutral-500 ml-2">
                     • {lang === 'ru' ? 'Оплатил:' : 'To‘ladi:'} {order.paidBy}
@@ -1150,48 +1168,27 @@ export default function FinancierWorkspaceView({
                 </div>
               </div>
 
-              {/* Bank Commission */}
-              <div className="bg-neutral-50 border border-neutral-200/80 rounded-xl p-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="text-[11px] font-bold text-neutral-700">
-                    {lang === 'ru' ? 'Комиссия банка (UZS)' : lang === 'uz' ? 'Bank komissiyasi (UZS)' : 'Bank Commission (UZS)'}
+                    {lang === 'ru' ? 'Итоговая сумма оплаты (UZS) *' : lang === 'uz' ? 'Yakuniy to‘lov summasi (UZS) *' : 'Total Payment Amount (UZS) *'}
                   </label>
-                  <div className="flex items-center gap-1">
-                    {[
-                      { label: '0', value: 0 },
-                      { label: '+0.5%', value: Math.round((Number(payingOrder.amount) || 0) * 0.005) },
-                      { label: '+1%', value: Math.round((Number(payingOrder.amount) || 0) * 0.01) },
-                    ].map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => setPayCommission(preset.value === 0 ? '' : preset.value)}
-                        className="px-2 py-0.5 rounded bg-white hover:bg-neutral-100 border border-neutral-200 text-[10px] font-bold text-neutral-700 cursor-pointer"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
+                  <span className="text-[10px] text-neutral-400 font-medium">
+                    {lang === 'ru' ? 'Можно изменить (напр. с комиссией)' : 'O‘zgartirish mumkin'}
+                  </span>
                 </div>
                 <input
                   type="text"
                   inputMode="numeric"
-                  value={payCommission === '' ? '' : formatPrice(payCommission)}
+                  required
+                  value={payAmount === '' ? '' : formatPrice(payAmount)}
                   onChange={(e) => {
                     const val = parsePrice(e.target.value);
-                    setPayCommission(val === '' ? '' : Math.max(0, Number(val)));
+                    setPayAmount(val === '' ? '' : Math.max(0, Number(val)));
                   }}
                   placeholder="0"
-                  className="w-full px-3 py-2 bg-white border border-neutral-200 focus:border-black rounded-lg text-xs font-bold text-black focus:outline-none"
+                  className="w-full px-3 py-2 bg-neutral-50 focus:bg-white border border-neutral-200 focus:border-black rounded-xl text-xs font-black text-black focus:outline-none"
                 />
-                <div className="flex items-center justify-between text-[11px] pt-1 border-t border-neutral-200/70">
-                  <span className="text-neutral-500 font-medium">
-                    {lang === 'ru' ? 'Итого с комиссией:' : lang === 'uz' ? 'Komissiya bilan jami:' : 'Total with commission:'}
-                  </span>
-                  <span className="font-black text-black tabular-nums">
-                    {formatPrice((Number(payingOrder.amount) || 0) + (Number(payCommission) || 0))} UZS
-                  </span>
-                </div>
               </div>
 
               <div>

@@ -576,7 +576,7 @@ class TelegramChatController extends Controller
             $mediaType = 'video';
         }
 
-        // Handle receipt photo uploads or pending commission input in DM by verified Financier / Super Admin
+        // Handle receipt photo uploads or pending total amount input in DM by verified Financier / Super Admin
         $staffUser = User::where('telegram_id', $fromId)->first();
         $isFinancierStaff = $staffUser && in_array($staffUser->role?->value, [UserRole::Financier->value, UserRole::SuperAdmin->value], true);
         if (
@@ -584,9 +584,9 @@ class TelegramChatController extends Controller
             !$mediaType &&
             $text !== '' &&
             !str_starts_with($text, '/') &&
-            Cache::has("tg_awaiting_commission:{$fromId}")
+            Cache::has("tg_awaiting_amount:{$fromId}")
         ) {
-            $this->handleFinancierCommissionInput($staffUser, $text, (string) $chatId, $fromId);
+            $this->handleFinancierAmountInput($staffUser, $text, (string) $chatId, $fromId);
             return;
         }
 
@@ -853,7 +853,7 @@ class TelegramChatController extends Controller
 
         $actorName = $actor->name ?: $actor->email;
 
-        if (preg_match('/^op_comm:(\d+)$/', $data, $m)) {
+        if (preg_match('/^op_amt:(\d+)$/', $data, $m)) {
             $orderId = (int) $m[1];
             $order = OtherPaymentOrder::with('project')->find($orderId);
             if (!$order) {
@@ -865,26 +865,24 @@ class TelegramChatController extends Controller
                 return;
             }
 
-            Cache::put("tg_awaiting_commission:{$fromId}", [
+            Cache::put("tg_awaiting_amount:{$fromId}", [
                 'type' => 'order',
                 'id' => $order->id,
                 'chat_id' => (string) $chatId,
                 'updated_at' => now()->timestamp,
             ], now()->addMinutes(15));
 
-            $currComm = (float) ($order->commission ?? 0);
-            TelegramService::answerCallbackQuery($callbackId, "Введите комиссию банка в чате");
+            TelegramService::answerCallbackQuery($callbackId, "Введите итоговую сумму в чате");
             TelegramService::sendMessage(
                 $chatId,
-                "🏦 <b>Комиссия банка для заказа #OP-{$order->id}</b>\n"
-                . "💰 Сумма заказа: <b>" . number_format((float) $order->amount, 0, '.', ' ') . " UZS</b>\n"
-                . ($currComm > 0 ? "Текущая комиссия: <b>" . number_format($currComm, 0, '.', ' ') . " UZS</b>\n" : '')
-                . "\nОтправьте следующим сообщением сумму комиссии в UZS (например: <code>10000</code> или <code>0</code>):"
+                "✏️ <b>Изменение суммы для заказа #OP-{$order->id}</b>\n"
+                . "💰 Текущая сумма: <b>" . number_format((float) $order->amount, 0, '.', ' ') . " UZS</b>\n\n"
+                . "Отправьте следующим сообщением <b>новую итоговую сумму</b> в UZS (например, с учётом комиссии банка: <code>" . (int) round((float) $order->amount + 10000) . "</code>):"
             );
             return;
         }
 
-        if (preg_match('/^int_comm:(\d+)$/', $data, $m)) {
+        if (preg_match('/^int_amt:(\d+)$/', $data, $m)) {
             $intId = (int) $m[1];
             $integration = Integration::with('project')->find($intId);
             if (!$integration) {
@@ -892,22 +890,23 @@ class TelegramChatController extends Controller
                 return;
             }
 
-            $amountDue = TelegramService::getIntegrationAmountDue($integration);
-            Cache::put("tg_awaiting_commission:{$fromId}", [
+            $cachedAmount = (float) Cache::get("tg_int_amount:{$integration->id}", 0);
+            $currentAmount = $cachedAmount > 0 ? $cachedAmount : TelegramService::getIntegrationAmountDue($integration);
+            $currency = strtoupper((string) ($integration->currency ?: 'UZS'));
+
+            Cache::put("tg_awaiting_amount:{$fromId}", [
                 'type' => 'integration',
                 'id' => $integration->id,
                 'chat_id' => (string) $chatId,
                 'updated_at' => now()->timestamp,
             ], now()->addMinutes(15));
 
-            $currComm = (float) Cache::get("tg_int_commission:{$integration->id}", 0);
-            TelegramService::answerCallbackQuery($callbackId, "Введите комиссию банка в чате");
+            TelegramService::answerCallbackQuery($callbackId, "Введите итоговую сумму в чате");
             TelegramService::sendMessage(
                 $chatId,
-                "🏦 <b>Комиссия банка для интеграции #INT-{$integration->id}</b> (" . TelegramService::escape((string) $integration->blogger_name) . ")\n"
-                . "💰 Сумма к выплате: <b>" . number_format($amountDue, 0, '.', ' ') . " " . strtoupper((string) ($integration->currency ?: 'UZS')) . "</b>\n"
-                . ($currComm > 0 ? "Текущая комиссия: <b>" . number_format($currComm, 0, '.', ' ') . " UZS</b>\n" : '')
-                . "\nОтправьте следующим сообщением сумму комиссии в UZS (например: <code>15000</code> или <code>0</code>):"
+                "✏️ <b>Изменение суммы для интеграции #INT-{$integration->id}</b> (" . TelegramService::escape((string) $integration->blogger_name) . ")\n"
+                . "💰 Текущая сумма: <b>" . number_format($currentAmount, 0, '.', ' ') . " {$currency}</b>\n\n"
+                . "Отправьте следующим сообщением <b>новую итоговую сумму</b> (например, с учётом комиссии банка: <code>" . (int) round($currentAmount + 10000) . "</code>):"
             );
             return;
         }
@@ -954,7 +953,6 @@ class TelegramChatController extends Controller
                             . "👤 <b>Кому:</b> " . TelegramService::escape((string) $order->recipient) . "\n"
                             . "💳 <b>На карту / реквизиты:</b> " . TelegramService::formatCardForTelegram((string) $order->card_or_requisites) . "\n"
                             . "💰 <b>Сумма:</b> " . number_format((float) $order->amount, 0, '.', ' ') . " UZS\n"
-                            . ((float) ($order->commission ?? 0) > 0 ? "🏦 <b>Комиссия банка:</b> +" . number_format((float) $order->commission, 0, '.', ' ') . " UZS\n" : '')
                             . "🎯 <b>Цель:</b> " . TelegramService::escape((string) $order->purpose) . "\n\n"
                             . "После отправки фото нажмите <b>«✅ Оплачено»</b>."
                         );
@@ -1063,15 +1061,15 @@ class TelegramChatController extends Controller
                     $cardFormatted = TelegramService::formatCardForTelegram((string) ($reqs['cardNumberOrIban'] ?? '—'));
                     $currency = strtoupper((string) ($integration->currency ?: 'UZS'));
                     $purpose = TelegramService::escape(TelegramService::buildIntegrationPaymentPurpose($integration));
-                    $comm = (float) Cache::get("tg_int_commission:{$integration->id}", 0);
+                    $cachedAmt = (float) Cache::get("tg_int_amount:{$integration->id}", 0);
+                    $displayAmt = $cachedAmt > 0 ? $cachedAmt : $amountDue;
 
                     TelegramService::sendMessage(
                         $chatId,
                         "📷 Отправьте <b>фото чека</b> для интеграции <b>#INT-{$integration->id}</b>:\n"
                         . "👤 <b>Кому:</b> {$recipient}\n"
                         . "💳 <b>На карту / счёт:</b> {$cardFormatted}\n"
-                        . "💰 <b>Сумма:</b> " . number_format($amountDue, 0, '.', ' ') . " {$currency}\n"
-                        . ($comm > 0 ? "🏦 <b>Комиссия банка:</b> +" . number_format($comm, 0, '.', ' ') . " {$currency}\n" : '')
+                        . "💰 <b>Сумма:</b> " . number_format($displayAmt, 0, '.', ' ') . " {$currency}\n"
                         . "🎯 <b>Цель:</b> {$purpose}\n\n"
                         . "После отправки фото нажмите <b>«✅ Оплачено»</b>."
                     );
@@ -1079,12 +1077,13 @@ class TelegramChatController extends Controller
                 return;
             }
 
-            $cachedCommission = (float) Cache::get("tg_int_commission:{$integration->id}", 0);
+            $cachedAmt = (float) Cache::get("tg_int_amount:{$integration->id}", 0);
             $result = IntegrationController::completePaidIntegration($integration, $receipt, $actorName, [
-                'commission' => $cachedCommission,
+                'amount' => $cachedAmt > 0 ? $cachedAmt : null,
                 'lang' => 'ru',
             ]);
             Cache::forget("tg_int_receipt:{$integration->id}");
+            Cache::forget("tg_int_amount:{$integration->id}");
             Cache::forget("tg_int_commission:{$integration->id}");
             Cache::forget("tg_awaiting_receipt:{$fromId}");
 
@@ -1112,8 +1111,8 @@ class TelegramChatController extends Controller
 
             $pendingPayload = Cache::pull("tg_pending_photo:{$fromId}:{$photoToken}");
             $fileId = is_array($pendingPayload) ? ($pendingPayload['file_id'] ?? null) : $pendingPayload;
-            $captionCommission = is_array($pendingPayload) && array_key_exists('commission', $pendingPayload)
-                ? $pendingPayload['commission']
+            $captionAmount = is_array($pendingPayload) && array_key_exists('amount', $pendingPayload)
+                ? $pendingPayload['amount']
                 : null;
             if (!is_string($fileId) || $fileId === '') {
                 TelegramService::answerCallbackQuery($callbackId, '⏳ Фото устарело. Отправьте фото чека ещё раз.', true);
@@ -1133,8 +1132,8 @@ class TelegramChatController extends Controller
                     return;
                 }
                 Cache::put("tg_int_receipt:{$integration->id}", $dataUri, now()->addDays(7));
-                if ($captionCommission !== null) {
-                    Cache::put("tg_int_commission:{$integration->id}", (float) $captionCommission, now()->addDays(7));
+                if ($captionAmount !== null && (float) $captionAmount > 0) {
+                    Cache::put("tg_int_amount:{$integration->id}", (float) $captionAmount, now()->addDays(7));
                 }
                 Cache::forget("tg_awaiting_receipt:{$fromId}");
                 if ($chatId && $messageId) {
@@ -1159,8 +1158,9 @@ class TelegramChatController extends Controller
             }
 
             $orderUpdate = ['receipt' => $dataUri];
-            if ($captionCommission !== null) {
-                $orderUpdate['commission'] = (float) $captionCommission;
+            if ($captionAmount !== null && (float) $captionAmount > 0) {
+                $orderUpdate['amount'] = (float) $captionAmount;
+                $orderUpdate['commission'] = 0;
             }
             $order->update($orderUpdate);
             $order->refresh();
@@ -1239,7 +1239,7 @@ class TelegramChatController extends Controller
         }
 
         $captionText = (string) ($message['caption'] ?? '');
-        $captionCommission = $this->extractCommissionFromText($captionText, true);
+        $captionAmount = $this->extractAmountFromText($captionText, true);
 
         $targetType = null; // 'order' | 'integration'
         $order = null;
@@ -1317,9 +1317,18 @@ class TelegramChatController extends Controller
                 ->limit(6)
                 ->get();
 
+            $paymentStages = ['ready_for_payment'];
+            if (class_exists(\App\Models\KanbanColumn::class)) {
+                $extraIds = \App\Models\KanbanColumn::all()
+                    ->filter(fn ($col) => preg_match('/получен.*реквизит|готов.*оплат|к\s*оплат|ожидает\s*оплат|выплат/iu', (string) ($col->title ?? '')))
+                    ->pluck('id')
+                    ->all();
+                $paymentStages = array_values(array_unique(array_merge($paymentStages, $extraIds)));
+            }
+
             $pendingIntegrations = Integration::with('project')
                 ->where('status', '!=', 'completed')
-                ->where('kanban_stage', 'ready_for_payment')
+                ->whereIn('kanban_stage', $paymentStages)
                 ->orderByDesc('id')
                 ->limit(6)
                 ->get()
@@ -1344,7 +1353,7 @@ class TelegramChatController extends Controller
                 $photoToken = bin2hex(random_bytes(5));
                 Cache::put("tg_pending_photo:{$fromId}:{$photoToken}", [
                     'file_id' => $fileId,
-                    'commission' => $captionCommission,
+                    'amount' => $captionAmount,
                 ], now()->addMinutes(15));
                 $keyboard = [];
                 foreach ($pendingOrders as $pending) {
@@ -1395,8 +1404,9 @@ class TelegramChatController extends Controller
             }
 
             $orderUpdate = ['receipt' => $dataUri];
-            if ($captionCommission !== null) {
-                $orderUpdate['commission'] = (float) $captionCommission;
+            if ($captionAmount !== null && (float) $captionAmount > 0) {
+                $orderUpdate['amount'] = (float) $captionAmount;
+                $orderUpdate['commission'] = 0;
             }
             $order->update($orderUpdate);
             $order->refresh();
@@ -1416,15 +1426,15 @@ class TelegramChatController extends Controller
             }
 
             Cache::put("tg_int_receipt:{$integration->id}", $dataUri, now()->addDays(7));
-            if ($captionCommission !== null) {
-                Cache::put("tg_int_commission:{$integration->id}", (float) $captionCommission, now()->addDays(7));
+            if ($captionAmount !== null && (float) $captionAmount > 0) {
+                Cache::put("tg_int_amount:{$integration->id}", (float) $captionAmount, now()->addDays(7));
             }
             Cache::forget("tg_awaiting_receipt:{$fromId}");
             $this->sendIntegrationReceiptAttachedReadyPrompt($chatId, $integration);
         }
     }
 
-    protected function extractCommissionFromText(string $text, bool $fromCaption = false): ?float
+    protected function extractAmountFromText(string $text, bool $fromCaption = false): ?float
     {
         $cleaned = preg_replace('/#(?:OP|INT|OTP)-\d+/iu', ' ', trim($text));
         if (!is_string($cleaned)) {
@@ -1436,12 +1446,16 @@ class TelegramChatController extends Controller
         }
 
         $rawNum = null;
-        if (preg_match('/(?:ком(?:исси[яю]|ис)?|komissiya|fee)\s*[:=\-]?\s*(\d[\d\s,.]{0,14})/iu', $cleaned, $m)) {
-            $rawNum = $m[1];
-        } elseif (!$fromCaption && preg_match('/^\+?\s*(\d[\d\s,.]{0,14})\s*(?:uzs|сум|so\'?m)?$/iu', $cleaned, $m)) {
-            $rawNum = $m[1];
-        } elseif ($fromCaption && preg_match('/^\+?\s*(\d[\d\s,.]{0,14})\s*(?:uzs|сум|so\'?m)?$/iu', $cleaned, $m)) {
-            $rawNum = $m[1];
+        if ($fromCaption) {
+            if (preg_match('/(?:сумм[ау]|итого|summa|jami)\s*[:=\-]?\s*(\d[\d\s,.]{0,14})/iu', $cleaned, $m)) {
+                $rawNum = $m[1];
+            }
+        } else {
+            if (preg_match('/(?:сумм[ау]|итого|summa|jami)\s*[:=\-]?\s*(\d[\d\s,.]{0,14})/iu', $cleaned, $m)) {
+                $rawNum = $m[1];
+            } elseif (preg_match('/^\s*(\d[\d\s,.]{0,14})\s*(?:uzs|сум|so\'?m)?\s*$/iu', $cleaned, $m)) {
+                $rawNum = $m[1];
+            }
         }
 
         if ($rawNum === null) {
@@ -1452,7 +1466,6 @@ class TelegramChatController extends Controller
         if (!is_string($noSpaces) || $noSpaces === '') {
             return null;
         }
-        // Treat separator + exact 3 trailing digits (e.g. 10,000 or 10.000) as thousands grouping
         if (preg_match('/^\d{1,3}(?:[.,]\d{3})+$/', $noSpaces)) {
             $normalized = str_replace([',', '.'], '', $noSpaces);
         } else {
@@ -1464,31 +1477,30 @@ class TelegramChatController extends Controller
         }
 
         $val = round((float) $normalized, 2);
-        // Ignore card numbers / unrealistic numbers
-        if ($val < 0 || $val > 500000000) {
+        if ($val <= 0 || $val > 500000000) {
             return null;
         }
 
         return $val;
     }
 
-    protected function handleFinancierCommissionInput(User $actor, string $text, string $chatId, string $fromId): void
+    protected function handleFinancierAmountInput(User $actor, string $text, string $chatId, string $fromId): void
     {
-        $awaiting = Cache::get("tg_awaiting_commission:{$fromId}");
+        $awaiting = Cache::get("tg_awaiting_amount:{$fromId}");
         if (!is_array($awaiting) || empty($awaiting['type']) || empty($awaiting['id'])) {
             return;
         }
 
-        $comm = $this->extractCommissionFromText($text, false);
-        if ($comm === null) {
+        $newAmount = $this->extractAmountFromText($text, false);
+        if ($newAmount === null || $newAmount <= 0) {
             TelegramService::sendMessage(
                 $chatId,
-                "⚠️ Пожалуйста, введите сумму комиссии числом в UZS (например: <code>10000</code> или <code>0</code>)."
+                "⚠️ Пожалуйста, введите итоговую сумму числом больше нуля в UZS (например: <code>1010000</code>)."
             );
             return;
         }
 
-        Cache::forget("tg_awaiting_commission:{$fromId}");
+        Cache::forget("tg_awaiting_amount:{$fromId}");
 
         if ($awaiting['type'] === 'order') {
             $order = OtherPaymentOrder::with('project')->find((int) $awaiting['id']);
@@ -1501,7 +1513,7 @@ class TelegramChatController extends Controller
                 return;
             }
 
-            $order->update(['commission' => $comm]);
+            $order->update(['amount' => $newAmount, 'commission' => 0]);
             $order->refresh();
 
             if (!empty($order->receipt)) {
@@ -1509,8 +1521,6 @@ class TelegramChatController extends Controller
                 return;
             }
 
-            $base = (float) ($order->amount ?? 0);
-            $total = $base + $comm;
             Cache::put("tg_awaiting_receipt:{$fromId}", [
                 'type' => 'order',
                 'id' => $order->id,
@@ -1519,13 +1529,19 @@ class TelegramChatController extends Controller
                 'updated_at' => now()->timestamp,
             ], now()->addMinutes(30));
 
+            $keyboard = [
+                [
+                    ['text' => '✅ Оплачено (' . number_format($newAmount, 0, '.', ' ') . ')', 'callback_data' => "op_paid:{$order->id}"],
+                    ['text' => '✏️ Изменить сумму', 'callback_data' => "op_amt:{$order->id}"],
+                ],
+            ];
             $res = TelegramService::sendMessage(
                 $chatId,
-                "✅ Комиссия для заказа <b>#OP-{$order->id}</b> сохранена:\n"
-                . "💰 Сумма заказа: <b>" . number_format($base, 0, '.', ' ') . " UZS</b>\n"
-                . "🏦 Комиссия банка: <b>+" . number_format($comm, 0, '.', ' ') . " UZS</b>\n"
-                . "💵 Итого с комиссией: <b>" . number_format($total, 0, '.', ' ') . " UZS</b>\n\n"
-                . "📷 Теперь отправьте <b>фото чека</b> в ответ в этот чат."
+                "✅ Сумма заказа <b>#OP-{$order->id}</b> обновлена:\n"
+                . "💰 Итоговая сумма: <b>" . number_format($newAmount, 0, '.', ' ') . " UZS</b>\n\n"
+                . "📷 Теперь отправьте <b>фото чека</b> в ответ в этот чат, затем нажмите «✅ Оплачено».",
+                null,
+                ['reply_markup' => ['inline_keyboard' => $keyboard]]
             );
             if (is_array($res) && !empty($res['result']['message_id'])) {
                 TelegramService::registerOrderNotificationMessage((int) $order->id, $chatId, (int) $res['result']['message_id']);
@@ -1540,16 +1556,14 @@ class TelegramChatController extends Controller
                 return;
             }
 
-            Cache::put("tg_int_commission:{$integration->id}", $comm, now()->addDays(7));
+            Cache::put("tg_int_amount:{$integration->id}", $newAmount, now()->addDays(7));
 
             if (!empty(Cache::get("tg_int_receipt:{$integration->id}"))) {
                 $this->sendIntegrationReceiptAttachedReadyPrompt($chatId, $integration);
                 return;
             }
 
-            $base = TelegramService::getIntegrationAmountDue($integration);
             $currency = strtoupper((string) ($integration->currency ?: 'UZS'));
-            $total = $base + $comm;
             Cache::put("tg_awaiting_receipt:{$fromId}", [
                 'type' => 'integration',
                 'id' => $integration->id,
@@ -1557,13 +1571,19 @@ class TelegramChatController extends Controller
                 'updated_at' => now()->timestamp,
             ], now()->addMinutes(30));
 
+            $keyboard = [
+                [
+                    ['text' => '✅ Оплачено (' . number_format($newAmount, 0, '.', ' ') . ')', 'callback_data' => "int_paid:{$integration->id}"],
+                    ['text' => '✏️ Изменить сумму', 'callback_data' => "int_amt:{$integration->id}"],
+                ],
+            ];
             $res = TelegramService::sendMessage(
                 $chatId,
-                "✅ Комиссия для интеграции <b>#INT-{$integration->id}</b> сохранена:\n"
-                . "💰 Сумма к выплате: <b>" . number_format($base, 0, '.', ' ') . " {$currency}</b>\n"
-                . "🏦 Комиссия банка: <b>+" . number_format($comm, 0, '.', ' ') . " {$currency}</b>\n"
-                . "💵 Итого с комиссией: <b>" . number_format($total, 0, '.', ' ') . " {$currency}</b>\n\n"
-                . "📷 Теперь отправьте <b>фото чека</b> в ответ в этот чат."
+                "✅ Сумма для интеграции <b>#INT-{$integration->id}</b> обновлена:\n"
+                . "💰 Итоговая сумма: <b>" . number_format($newAmount, 0, '.', ' ') . " {$currency}</b>\n\n"
+                . "📷 Теперь отправьте <b>фото чека</b> в ответ в этот чат, затем нажмите «✅ Оплачено».",
+                null,
+                ['reply_markup' => ['inline_keyboard' => $keyboard]]
             );
             if (is_array($res) && !empty($res['result']['message_id'])) {
                 TelegramService::registerTargetNotificationMessage('integration', (int) $integration->id, $chatId, (int) $res['result']['message_id']);
@@ -1593,34 +1613,26 @@ class TelegramChatController extends Controller
         $cardFormatted = TelegramService::formatCardForTelegram((string) ($order->card_or_requisites ?? '—'));
         $purpose = TelegramService::escape((string) ($order->purpose ?? '—'));
         $baseAmount = (float) ($order->amount ?? 0);
-        $commission = (float) ($order->commission ?? 0);
-        $totalWithComm = $baseAmount + $commission;
-        $totalLabel = number_format($totalWithComm, 0, '.', ' ');
+        $totalLabel = number_format($baseAmount, 0, '.', ' ');
 
         $keyboard = [
             [
                 ['text' => "✅ Оплачено ({$totalLabel})", 'callback_data' => "op_paid:{$order->id}"],
             ],
             [
-                ['text' => $commission > 0 ? '✏️ Комиссия: ' . number_format($commission, 0, '.', ' ') : '🏦 + Комиссия банка', 'callback_data' => "op_comm:{$order->id}"],
+                ['text' => '✏️ Изменить сумму', 'callback_data' => "op_amt:{$order->id}"],
                 ['text' => '❌ Отклонить', 'callback_data' => "op_reject:{$order->id}"],
             ],
         ];
-
-        $amountBlock = $commission > 0
-            ? ("💰 <b>Сумма заказа:</b> " . number_format($baseAmount, 0, '.', ' ') . " UZS\n"
-                . "🏦 <b>Комиссия банка:</b> +" . number_format($commission, 0, '.', ' ') . " UZS\n"
-                . "💵 <b>Итого к списанию:</b> {$totalLabel} UZS\n")
-            : ("💰 <b>Сумма:</b> " . number_format($baseAmount, 0, '.', ' ') . " UZS\n");
 
         $res = TelegramService::sendMessage(
             $chatId,
             "📎 <b>Фото чека прикреплено к заказу #OP-{$order->id}!</b>\n"
             . "👤 <b>Кому:</b> {$recipient}\n"
             . "💳 <b>Карта / Реквизиты:</b> {$cardFormatted}\n"
-            . $amountBlock
+            . "💰 <b>Сумма:</b> {$totalLabel} UZS\n"
             . "🎯 <b>Цель:</b> {$purpose}\n\n"
-            . "Если банк взял комиссию — нажмите <b>«🏦 + Комиссия банка»</b>, либо сразу нажмите <b>«✅ Оплачено»</b>.",
+            . "Если сумма изменилась (например, из-за комиссии банка) — нажмите <b>«✏️ Изменить сумму»</b>, либо подтвердите оплату кнопкой <b>«✅ Оплачено»</b>.",
             null,
             ['reply_markup' => ['inline_keyboard' => $keyboard]]
         );
@@ -1636,35 +1648,29 @@ class TelegramChatController extends Controller
         $recipient = TelegramService::escape((string) ($reqs['recipientName'] ?? $reqs['fullName'] ?? $integration->blogger_name ?? '—'));
         $cardFormatted = TelegramService::formatCardForTelegram((string) ($reqs['cardNumberOrIban'] ?? '—'));
         $amountDue = TelegramService::getIntegrationAmountDue($integration);
-        $commission = (float) Cache::get("tg_int_commission:{$integration->id}", 0);
+        $cachedAmt = (float) Cache::get("tg_int_amount:{$integration->id}", 0);
+        $displayAmt = $cachedAmt > 0 ? $cachedAmt : $amountDue;
         $currency = strtoupper((string) ($integration->currency ?: 'UZS'));
         $purpose = TelegramService::escape(TelegramService::buildIntegrationPaymentPurpose($integration));
-        $totalWithComm = $amountDue + $commission;
-        $totalLabel = number_format($totalWithComm, 0, '.', ' ');
+        $totalLabel = number_format($displayAmt, 0, '.', ' ');
 
         $keyboard = [
             [
                 ['text' => "✅ Оплачено ({$totalLabel})", 'callback_data' => "int_paid:{$integration->id}"],
             ],
             [
-                ['text' => $commission > 0 ? '✏️ Комиссия: ' . number_format($commission, 0, '.', ' ') : '🏦 + Комиссия банка', 'callback_data' => "int_comm:{$integration->id}"],
+                ['text' => '✏️ Изменить сумму', 'callback_data' => "int_amt:{$integration->id}"],
             ],
         ];
-
-        $amountBlock = $commission > 0
-            ? ("💰 <b>Сумма к выплате:</b> " . number_format($amountDue, 0, '.', ' ') . " {$currency}\n"
-                . "🏦 <b>Комиссия банка:</b> +" . number_format($commission, 0, '.', ' ') . " {$currency}\n"
-                . "💵 <b>Итого к списанию:</b> {$totalLabel} {$currency}\n")
-            : ("💰 <b>Сумма:</b> " . number_format($amountDue, 0, '.', ' ') . " {$currency}\n");
 
         $res = TelegramService::sendMessage(
             $chatId,
             "📎 <b>Фото чека прикреплено к интеграции #INT-{$integration->id}!</b>\n"
             . "👤 <b>Кому:</b> {$recipient} (" . TelegramService::escape((string) $integration->blogger_name) . ")\n"
             . "💳 <b>Карта / Счёт:</b> {$cardFormatted}\n"
-            . $amountBlock
+            . "💰 <b>Сумма:</b> {$totalLabel} {$currency}\n"
             . "🎯 <b>Цель:</b> {$purpose}\n\n"
-            . "Если банк взял комиссию — нажмите <b>«🏦 + Комиссия банка»</b>, либо сразу нажмите <b>«✅ Оплачено»</b>.",
+            . "Если сумма изменилась (например, из-за комиссии банка) — нажмите <b>«✏️ Изменить сумму»</b>, либо подтвердите оплату кнопкой <b>«✅ Оплачено»</b>.",
             null,
             ['reply_markup' => ['inline_keyboard' => $keyboard]]
         );

@@ -1482,7 +1482,7 @@ class TelegramService
     {
         $financiers = self::resolveVerifiedFinanciers();
         if ($financiers->isEmpty()) {
-            Log::info("No bot-verified financier found for integration #INT-{$integration->id} requisites; group delivery disabled.");
+            Log::warning("No bot-verified financier (role=financier with linked telegram_id) found for integration #INT-{$integration->id}; DM skipped.");
             return false;
         }
 
@@ -1593,7 +1593,7 @@ class TelegramService
         $keyboard = [
             [
                 ['text' => '✅ Оплачено', 'callback_data' => "int_paid:{$integration->id}"],
-                ['text' => '🏦 + Комиссия', 'callback_data' => "int_comm:{$integration->id}"],
+                ['text' => '✏️ Изменить сумму', 'callback_data' => "int_amt:{$integration->id}"],
             ],
         ];
         if ($appUrl = self::buildAppUrl('financier_workspace')) {
@@ -2134,7 +2134,7 @@ class TelegramService
     {
         $financiers = self::resolveVerifiedFinanciers();
         if ($financiers->isEmpty()) {
-            Log::info("No bot-verified financier found for payment order #OP-{$order->id}; group delivery disabled.");
+            Log::warning("No bot-verified financier (role=financier with linked telegram_id) found for payment order #OP-{$order->id}; DM skipped.");
             return false;
         }
 
@@ -2155,14 +2155,7 @@ class TelegramService
         $text .= "💳 <b>Карта / Реквизиты (нажмите для копирования):</b> " . self::formatCardForTelegram((string) ($order->card_or_requisites ?? '—')) . "\n";
         $text .= "🎯 <b>Цель:</b> " . self::escape((string) ($order->purpose ?? '—')) . "\n";
         $baseAmount = (float) ($order->amount ?? 0);
-        $commission = (float) ($order->commission ?? 0);
-        if ($commission > 0) {
-            $text .= "💰 <b>Сумма заказа:</b> " . number_format($baseAmount, 0, '.', ' ') . " UZS\n";
-            $text .= "🏦 <b>Комиссия банка:</b> +" . number_format($commission, 0, '.', ' ') . " UZS\n";
-            $text .= "💵 <b>Итого с комиссией:</b> " . number_format($baseAmount + $commission, 0, '.', ' ') . " UZS\n";
-        } else {
-            $text .= "💰 <b>Сумма:</b> " . number_format($baseAmount, 0, '.', ' ') . " UZS\n";
-        }
+        $text .= "💰 <b>Сумма:</b> " . number_format($baseAmount, 0, '.', ' ') . " UZS\n";
 
         if (!empty($order->desired_date)) {
             $d = is_string($order->desired_date) ? substr($order->desired_date, 0, 10) : $order->desired_date->format('Y-m-d');
@@ -2192,7 +2185,7 @@ class TelegramService
                     ['text' => '❌ Отклонить', 'callback_data' => "op_reject:{$order->id}"],
                 ],
                 [
-                    ['text' => '🏦 + Комиссия банка', 'callback_data' => "op_comm:{$order->id}"],
+                    ['text' => '✏️ Изменить сумму', 'callback_data' => "op_amt:{$order->id}"],
                 ],
             ];
             if ($appUrl = self::buildPaymentOrdersAppUrl()) {

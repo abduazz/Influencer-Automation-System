@@ -905,7 +905,7 @@ export function payIntegration(
     receipt?: string | null;
     date?: string;
     comments?: string | null;
-    commission?: number;
+    amount?: number;
     lang?: string;
   }
 ): Promise<{ integration: Integration; report: Report }> {
@@ -922,7 +922,7 @@ export function payOtherPaymentOrder(
     date?: string;
     projectId?: string | null;
     comments?: string | null;
-    commission?: number;
+    amount?: number;
     createExpenseReport?: boolean;
     lang?: string;
   }

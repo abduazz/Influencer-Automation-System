@@ -73,6 +73,13 @@ class OtherPaymentOrderController extends Controller
         $authUser = app(AuthService::class)->resolveUserFromRequest($request);
         $createdBy = $authUser ? ($authUser->name ?: $authUser->email) : ($request->input('createdBy') ?: null);
 
+        if (!empty($validated['oneTimePaymentId'])) {
+            $sourceOtp = OneTimePayment::find($validated['oneTimePaymentId']);
+            if ($sourceOtp && !empty($sourceOtp->created_by)) {
+                $createdBy = $sourceOtp->created_by;
+            }
+        }
+
         $order = OtherPaymentOrder::create([
             'project_id' => $validated['projectId'] ?? null,
             'one_time_payment_id' => $validated['oneTimePaymentId'] ?? null,
@@ -128,7 +135,6 @@ class OtherPaymentOrderController extends Controller
             'desiredDate' => 'nullable|date',
             'priority' => 'nullable|string|in:normal,urgent',
             'comments' => 'nullable|string|max:2000',
-            'commission' => 'nullable|numeric|min:0|max:1000000000',
             'status' => 'nullable|string|in:pending,approved,paid,rejected',
             'reportId' => 'nullable|exists:reports,id',
             'lang' => 'nullable|string|in:ru,uz,en',
@@ -164,9 +170,6 @@ class OtherPaymentOrderController extends Controller
         if (array_key_exists('comments', $validated)) {
             $updates['comments'] = $validated['comments'] !== null ? trim((string) $validated['comments']) : null;
         }
-        if (array_key_exists('commission', $validated)) {
-            $updates['commission'] = max(0, round((float) ($validated['commission'] ?? 0), 2));
-        }
         if (array_key_exists('reportId', $validated)) {
             $updates['report_id'] = $validated['reportId'];
         }
@@ -186,7 +189,7 @@ class OtherPaymentOrderController extends Controller
                 $result = self::completePaidOrder($otherPaymentOrder, $resolvedReceipt, $actorName ?: 'Financier', [
                     'projectId' => array_key_exists('projectId', $updates) ? $updates['projectId'] : $otherPaymentOrder->project_id,
                     'comments' => array_key_exists('comments', $updates) ? $updates['comments'] : null,
-                    'commission' => array_key_exists('commission', $updates) ? $updates['commission'] : $otherPaymentOrder->commission,
+                    'amount' => array_key_exists('amount', $updates) ? $updates['amount'] : null,
                     'lang' => $validated['lang'] ?? 'ru',
                     'createExpenseReport' => true,
                     'notify' => true,
@@ -239,7 +242,7 @@ class OtherPaymentOrderController extends Controller
             'date' => 'nullable|date',
             'projectId' => 'nullable|exists:projects,id',
             'comments' => 'nullable|string|max:2000',
-            'commission' => 'nullable|numeric|min:0|max:1000000000',
+            'amount' => 'nullable|numeric|gt:0|max:1000000000',
             'createExpenseReport' => 'nullable|boolean',
             'lang' => 'nullable|string|in:ru,uz,en',
         ]);
@@ -272,7 +275,7 @@ class OtherPaymentOrderController extends Controller
             'projectId' => array_key_exists('projectId', $validated) ? $validated['projectId'] : $otherPaymentOrder->project_id,
             'hasProjectOverride' => array_key_exists('projectId', $validated),
             'comments' => $validated['comments'] ?? null,
-            'commission' => array_key_exists('commission', $validated) ? $validated['commission'] : $otherPaymentOrder->commission,
+            'amount' => array_key_exists('amount', $validated) ? $validated['amount'] : null,
             'createExpenseReport' => $shouldCreateReport,
             'lang' => $validated['lang'] ?? 'ru',
             'notify' => true,
@@ -320,11 +323,9 @@ class OtherPaymentOrderController extends Controller
         $shouldCreateReport = array_key_exists('createExpenseReport', $options)
             ? (bool) $options['createExpenseReport']
             : true;
-        $commission = (array_key_exists('commission', $options) && $options['commission'] !== null)
-            ? max(0, round((float) $options['commission'], 2))
-            : max(0, round((float) ($order->commission ?? 0), 2));
-        $baseAmount = (float) ($order->amount ?? 0);
-        $totalWithCommission = round($baseAmount + $commission, 2);
+        $finalAmount = (array_key_exists('amount', $options) && $options['amount'] !== null && (float) $options['amount'] > 0)
+            ? round((float) $options['amount'], 2)
+            : round((float) ($order->amount ?? 0), 2);
         $createdReport = null;
 
         if ($shouldCreateReport && !$order->report_id) {
@@ -338,9 +339,6 @@ class OtherPaymentOrderController extends Controller
 
             $reportComments = trim(
                 "Заказ #OP-{$order->id} | Кому: {$order->recipient} | Реквизиты: {$order->card_or_requisites}"
-                . ($commission > 0
-                    ? ' | Заказ: ' . number_format($baseAmount, 0, '.', ' ') . ' UZS + Комиссия банка: ' . number_format($commission, 0, '.', ' ') . ' UZS'
-                    : '')
                 . ($extraComment !== '' ? ' | ' . $extraComment : '')
             );
 
@@ -351,10 +349,10 @@ class OtherPaymentOrderController extends Controller
                 'destination' => $order->purpose,
                 'comments' => $reportComments,
                 'receipt' => $receipt,
-                'total_amount' => $totalWithCommission,
-                'paid_amount' => $totalWithCommission,
-                'commission' => $commission,
-                'price_per_slot' => $totalWithCommission,
+                'total_amount' => $finalAmount,
+                'paid_amount' => $finalAmount,
+                'commission' => 0,
+                'price_per_slot' => $finalAmount,
                 'slots_count' => 1,
                 'paid_slots_count' => 1,
                 'created_by' => $actorName,
@@ -364,7 +362,8 @@ class OtherPaymentOrderController extends Controller
 
         $orderUpdates = [
             'status' => 'paid',
-            'commission' => $commission,
+            'amount' => $finalAmount,
+            'commission' => 0,
             'receipt' => $receipt,
             'paid_by' => $order->paid_by ?: $actorName,
             'paid_at' => $order->paid_at ?: now(),

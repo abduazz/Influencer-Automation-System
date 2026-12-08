@@ -1543,14 +1543,7 @@ export default function ReportsFeedView({
                             </span>
                           </div>
                         ) : (
-                          <div className="flex flex-col items-end">
-                            <span>{formatPrice(rep.totalAmount)} UZS</span>
-                            {Number(rep.commission || 0) > 0 && (
-                              <span className="text-[9px] font-semibold text-neutral-400">
-                                +{formatPrice(Number(rep.commission))} {lang === 'ru' ? 'ком.' : 'kom.'}
-                              </span>
-                            )}
-                          </div>
+                          <span>{formatPrice(rep.totalAmount)} UZS</span>
                         )}
                       </td>
 
@@ -1759,11 +1752,6 @@ export default function ReportsFeedView({
                     ) : (
                       <>
                         {formatPrice(rep.totalAmount)} <span className="text-[10px] font-bold text-neutral-400">UZS</span>
-                        {Number(rep.commission || 0) > 0 && (
-                          <span className="block text-[9px] font-semibold text-neutral-400">
-                            {lang === 'ru' ? 'в т.ч. ком.' : 'kom.'} {formatPrice(Number(rep.commission))} UZS
-                          </span>
-                        )}
                       </>
                     )}
                   </div>

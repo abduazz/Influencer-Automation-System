@@ -221,6 +221,7 @@ class ReportController extends Controller
                 $submittedIntId = (int) $request->input('integrationId');
                 if ($submittedIntId > 0) {
                     \Illuminate\Support\Facades\Cache::forget("tg_int_receipt:{$submittedIntId}");
+                    \Illuminate\Support\Facades\Cache::forget("tg_int_amount:{$submittedIntId}");
                     \Illuminate\Support\Facades\Cache::forget("tg_int_commission:{$submittedIntId}");
                 }
             }

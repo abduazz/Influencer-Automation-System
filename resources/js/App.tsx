@@ -289,7 +289,6 @@ export default function App() {
     comments?: string;
     integrationId?: string;
     receipts?: string[];
-    commission?: number | '';
   } | null>(null);
 
   // Check if current URL route is for external Blogger Requisites form
@@ -1020,7 +1019,6 @@ export default function App() {
       paidAmount: dealTotal,
       integrationId: deal.id,
       receipts: deal.pendingReceipt ? [deal.pendingReceipt] : undefined,
-      commission: deal.pendingCommission && Number(deal.pendingCommission) > 0 ? Number(deal.pendingCommission) : undefined,
     });
     setActiveTab('reports');
   };
@@ -1250,7 +1248,7 @@ export default function App() {
       date?: string;
       projectId?: string | null;
       comments?: string | null;
-      commission?: number;
+      amount?: number;
       createExpenseReport?: boolean;
       lang?: string;
     }

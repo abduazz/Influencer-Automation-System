@@ -73,7 +73,7 @@ interface OtherPaymentOrdersViewProps {
       date?: string;
       projectId?: string | null;
       comments?: string | null;
-      commission?: number;
+      amount?: number;
       createExpenseReport?: boolean;
       lang?: string;
     }
@@ -118,7 +118,7 @@ export default function OtherPaymentOrdersView({
   const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [payProjectId, setPayProjectId] = useState('');
   const [payComment, setPayComment] = useState('');
-  const [payCommission, setPayCommission] = useState<number | ''>('');
+  const [payAmount, setPayAmount] = useState<number | ''>('');
   const [payReceipt, setPayReceipt] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
   const [isPaying, setIsPaying] = useState(false);
@@ -139,7 +139,7 @@ export default function OtherPaymentOrdersView({
     setPayDate(new Date().toISOString().slice(0, 10));
     setPayProjectId(order.projectId || '');
     setPayComment(order.comments || '');
-    setPayCommission(order.commission && Number(order.commission) > 0 ? Number(order.commission) : '');
+    setPayAmount(order.amount ?? '');
     setPayReceipt(order.receipt || null);
     setPayError(null);
   };
@@ -165,7 +165,7 @@ export default function OtherPaymentOrdersView({
         date: payDate,
         projectId: payProjectId || null,
         comments: payComment.trim() || null,
-        commission: payCommission === '' ? 0 : Math.max(0, cleanAmount(payCommission)),
+        amount: payAmount === '' || Number(payAmount) <= 0 ? payingOrder.amount : cleanAmount(payAmount),
         createExpenseReport: true,
         lang,
       });
@@ -522,18 +522,13 @@ export default function OtherPaymentOrdersView({
 
               <div className="flex flex-col lg:items-end justify-between gap-2 shrink-0">
                 <div className="text-lg font-black text-black">
-                  {formatPrice((Number(order.amount) || 0) + (Number(order.commission) || 0))} <span className="text-xs font-bold text-neutral-500">UZS</span>
+                  {formatPrice(order.amount)} <span className="text-xs font-bold text-neutral-500">UZS</span>
                 </div>
-                {(Number(order.commission) || 0) > 0 && (
-                  <div className="text-[10px] font-bold text-neutral-500">
-                    {formatPrice(order.amount)} + {lang === 'ru' ? 'ком.' : 'kom.'} {formatPrice(order.commission || 0)} UZS
-                  </div>
-                )}
                 <div className="flex flex-wrap items-center gap-2 text-[10px] text-neutral-400 font-medium">
                   {order.createdBy && (
-                    <span className="inline-flex items-center gap-1">
-                      <User className="w-3 h-3" />
-                      {order.createdBy}
+                    <span className="inline-flex items-center gap-1 text-neutral-500 font-semibold">
+                      <User className="w-3 h-3 text-neutral-400" />
+                      {lang === 'ru' ? 'Создал:' : lang === 'uz' ? 'Yaratdi:' : 'Created by:'} {order.createdBy}
                     </span>
                   )}
                   {order.paidBy && order.status === 'paid' && (
@@ -958,48 +953,27 @@ export default function OtherPaymentOrdersView({
                 </div>
               </div>
 
-              {/* Bank Commission */}
-              <div className="bg-neutral-50 border border-neutral-200/80 rounded-xl p-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="text-[11px] font-bold text-neutral-700">
-                    {lang === 'ru' ? 'Комиссия банка (UZS)' : lang === 'uz' ? 'Bank komissiyasi (UZS)' : 'Bank Commission (UZS)'}
+                    {lang === 'ru' ? 'Итоговая сумма оплаты (UZS) *' : lang === 'uz' ? 'Yakuniy to‘lov summasi (UZS) *' : 'Total Payment Amount (UZS) *'}
                   </label>
-                  <div className="flex items-center gap-1">
-                    {[
-                      { label: '0', value: 0 },
-                      { label: '+0.5%', value: Math.round((Number(payingOrder.amount) || 0) * 0.005) },
-                      { label: '+1%', value: Math.round((Number(payingOrder.amount) || 0) * 0.01) },
-                    ].map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => setPayCommission(preset.value === 0 ? '' : preset.value)}
-                        className="px-2 py-0.5 rounded bg-white hover:bg-neutral-100 border border-neutral-200 text-[10px] font-bold text-neutral-700 cursor-pointer"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
+                  <span className="text-[10px] text-neutral-400 font-medium">
+                    {lang === 'ru' ? 'Можно изменить (напр. с комиссией)' : 'O‘zgartirish mumkin'}
+                  </span>
                 </div>
                 <input
                   type="text"
                   inputMode="numeric"
-                  value={payCommission === '' ? '' : formatPrice(payCommission)}
+                  required
+                  value={payAmount === '' ? '' : formatPrice(payAmount)}
                   onChange={(e) => {
                     const val = parsePrice(e.target.value);
-                    setPayCommission(val === '' ? '' : Math.max(0, Number(val)));
+                    setPayAmount(val === '' ? '' : Math.max(0, Number(val)));
                   }}
                   placeholder="0"
-                  className="w-full px-3 py-2 bg-white border border-neutral-200 focus:border-black rounded-lg text-xs font-bold text-black focus:outline-none"
+                  className="w-full px-3 py-2 bg-neutral-50 focus:bg-white border border-neutral-200 focus:border-black rounded-xl text-xs font-black text-black focus:outline-none"
                 />
-                <div className="flex items-center justify-between text-[11px] pt-1 border-t border-neutral-200/70">
-                  <span className="text-neutral-500 font-medium">
-                    {lang === 'ru' ? 'Итого с комиссией:' : lang === 'uz' ? 'Komissiya bilan jami:' : 'Total with commission:'}
-                  </span>
-                  <span className="font-black text-black tabular-nums">
-                    {formatPrice((Number(payingOrder.amount) || 0) + (Number(payCommission) || 0))} UZS
-                  </span>
-                </div>
               </div>
 
               <div>

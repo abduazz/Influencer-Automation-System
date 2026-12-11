@@ -8,7 +8,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Sidebar from './components/Sidebar';
 import DashboardView from './components/DashboardView';
 import ExecutiveDashboardView from './components/ExecutiveDashboardView';
@@ -736,6 +736,17 @@ export default function App() {
     };
   }, [authChecked, currentUser?.id, isBloggerCabinetRoute, isRequisitesRoute]);
 
+  const prevActiveTabRef = useRef<AppTab | null>(null);
+  useEffect(() => {
+    const prevTab = prevActiveTabRef.current;
+    prevActiveTabRef.current = activeTab;
+    if (!prevTab || prevTab === activeTab) return;
+    if (!authChecked || !currentUser || isBloggerCabinetRoute || isRequisitesRoute || isOneTimePaymentRoute) return;
+    if (activeTab === 'financier_workspace' || activeTab === 'kanban' || activeTab === 'requisites_directory') {
+      handleRefreshAllData();
+    }
+  }, [activeTab, authChecked, currentUser?.id, isBloggerCabinetRoute, isRequisitesRoute, isOneTimePaymentRoute]);
+
   // Synchronize state mutations and real-time updates to localStorage cache (authenticated only)
   useEffect(() => {
     if (currentUser && (projects.length > 0 || integrations.length > 0)) {
@@ -1000,10 +1011,6 @@ export default function App() {
         ? Number(deal.pricePerSlot)
         : (dealTotal ? Math.round(dealTotal / dealSlots) : undefined);
 
-    const dealProjectName = projects.find((p) => String(p.id) === String(deal.projectId))?.name;
-    const autoPurpose = `Оплата интеграции: ${deal.bloggerName} (${deal.platform}, ${dealSlots} сл.${dealProjectName ? `, проект «${dealProjectName}»` : ''})`;
-    const fullComments = requisitesNote ? `${autoPurpose} | ${requisitesNote}` : autoPurpose;
-
     setReportsInitialState({
       projectId: deal.projectId,
       bloggerName: deal.bloggerName,
@@ -1014,7 +1021,7 @@ export default function App() {
       paidSlotsCount: dealSlots,
       bloggerPageLink,
       destination: deal.referralLink || '',
-      comments: fullComments,
+      comments: requisitesNote || undefined,
       totalAmount: dealTotal,
       paidAmount: dealTotal,
       integrationId: deal.id,
@@ -1877,6 +1884,7 @@ export default function App() {
                 orders={otherPaymentOrders}
                 oneTimePayments={oneTimePayments}
                 integrations={integrations}
+                kanbanColumns={kanbanColumns}
                 projects={accessibleProjects}
                 reports={reports}
                 bloggerRequisitesList={bloggerRequisitesList}

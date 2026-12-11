@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\AuthChallenge;
 use App\Models\ChatMessage;
 use App\Models\Integration;
+use App\Models\KanbanColumn;
 use App\Models\OneTimePayment;
 use App\Models\OtherPaymentOrder;
 use App\Models\User;
@@ -889,6 +890,14 @@ class TelegramChatController extends Controller
                 TelegramService::answerCallbackQuery($callbackId, 'Интеграция не найдена.', true);
                 return;
             }
+            if (!KanbanColumn::isPaymentReadyStage($integration->kanban_stage)) {
+                TelegramService::answerCallbackQuery($callbackId, "Карточка #INT-{$integration->id} перемещена из колонки к оплате.", true);
+                if ($chatId && $messageId) {
+                    TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+                }
+                TelegramService::clearTargetNotificationKeyboards('integration', (int) $integration->id);
+                return;
+            }
 
             $cachedAmount = (float) Cache::get("tg_int_amount:{$integration->id}", 0);
             $currentAmount = $cachedAmount > 0 ? $cachedAmount : TelegramService::getIntegrationAmountDue($integration);
@@ -1018,6 +1027,15 @@ class TelegramChatController extends Controller
                 && ((float) ($integration->total_amount ?? 0) <= (float) ($integration->paid_amount ?? 0));
             if ($isAlreadyFullyPaid) {
                 TelegramService::answerCallbackQuery($callbackId, "Интеграция #INT-{$integration->id} уже оплачена.");
+                if ($chatId && $messageId) {
+                    TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+                }
+                TelegramService::clearTargetNotificationKeyboards('integration', (int) $integration->id);
+                return;
+            }
+
+            if (!KanbanColumn::isPaymentReadyStage($integration->kanban_stage)) {
+                TelegramService::answerCallbackQuery($callbackId, "Карточка #INT-{$integration->id} больше не находится в колонке к оплате.", true);
                 if ($chatId && $messageId) {
                     TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
                 }
@@ -1317,14 +1335,7 @@ class TelegramChatController extends Controller
                 ->limit(6)
                 ->get();
 
-            $paymentStages = ['ready_for_payment'];
-            if (class_exists(\App\Models\KanbanColumn::class)) {
-                $extraIds = \App\Models\KanbanColumn::all()
-                    ->filter(fn ($col) => preg_match('/получен.*реквизит|готов.*оплат|к\s*оплат|ожидает\s*оплат|выплат/iu', (string) ($col->title ?? '')))
-                    ->pluck('id')
-                    ->all();
-                $paymentStages = array_values(array_unique(array_merge($paymentStages, $extraIds)));
-            }
+            $paymentStages = KanbanColumn::getPaymentReadyStageIds();
 
             $pendingIntegrations = Integration::with('project')
                 ->where('status', '!=', 'completed')

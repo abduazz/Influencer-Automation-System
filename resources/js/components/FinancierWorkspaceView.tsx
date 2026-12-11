@@ -7,6 +7,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   BloggerRequisites,
   Integration,
+  KanbanColumn,
   OneTimePayment,
   OtherPaymentOrder,
   Project,
@@ -42,6 +43,7 @@ interface FinancierWorkspaceViewProps {
   orders: OtherPaymentOrder[];
   oneTimePayments: OneTimePayment[];
   integrations: Integration[];
+  kanbanColumns?: KanbanColumn[];
   projects: Project[];
   reports: Report[];
   bloggerRequisitesList: BloggerRequisites[];
@@ -89,6 +91,7 @@ export default function FinancierWorkspaceView({
   orders = [],
   oneTimePayments = [],
   integrations = [],
+  kanbanColumns = [],
   projects = [],
   reports = [],
   bloggerRequisitesList = [],
@@ -234,19 +237,34 @@ export default function FinancierWorkspaceView({
     return (oneTimePayments || []).filter((p) => p.status === 'new');
   }, [oneTimePayments]);
 
-  // Bloggers ready for payment or with remaining unpaid balance
+  // Resolve target Kanban stage ID(s) corresponding to the "Rekvizitlari olindi" column
+  const targetPayoutStageIds = useMemo(() => {
+    const matchedByTitle = (kanbanColumns || [])
+      .filter((col) => /rekvizitlari\s*olindi/i.test(String(col.title || '').trim()))
+      .map((col) => String(col.id).trim().toLowerCase())
+      .filter(Boolean);
+
+    if (matchedByTitle.length > 0) {
+      return Array.from(new Set(matchedByTitle));
+    }
+
+    if (typeof window !== 'undefined') {
+      const savedTarget = localStorage.getItem('kanban_payment_target_column_id');
+      if (savedTarget && (kanbanColumns || []).some((col) => col.id === savedTarget)) {
+        return [String(savedTarget).trim().toLowerCase()];
+      }
+    }
+
+    return ['ready_for_payment'];
+  }, [kanbanColumns]);
+
+  // ONLY show Kanban cards currently sitting in the "Rekvizitlari olindi" column
   const bloggerPayoutQueue = useMemo(() => {
     return (integrations || [])
       .filter((item) => {
-        if (!item || item.status === 'completed') return false;
-        const stage = String(item.kanbanStage || '').toLowerCase();
-        if (['wishlist', 'negotiation', 'backlog', 'completed'].includes(stage)) return false;
-
-        const total = cleanAmount(item.totalAmount || 0);
-        const paid = cleanAmount(item.paidAmount || 0);
-        const remaining = Math.max(0, total - paid);
-
-        return stage === 'ready_for_payment' || (total > 0 && remaining > 0);
+        if (!item) return false;
+        const stage = String(item.kanbanStage || '').trim().toLowerCase();
+        return stage !== '' && targetPayoutStageIds.includes(stage);
       })
       .map((item) => {
         const total = cleanAmount(item.totalAmount || 0);
@@ -273,7 +291,7 @@ export default function FinancierWorkspaceView({
         if (ra !== rb) return ra - rb;
         return b.amountDue - a.amountDue;
       });
-  }, [integrations, requisitesByIntegrationId, projectById]);
+  }, [integrations, targetPayoutStageIds, requisitesByIntegrationId, projectById]);
 
   // Paid orders without an attached expense report / receipt
   const receiptsPendingOrders = useMemo(() => {
@@ -772,6 +790,7 @@ export default function FinancierWorkspaceView({
         {/* 2. Kanban Integrations (Indigo border) */}
         {filteredBloggersQueue.map(({ integration, projectName, requisites, total, paid, amountDue, paymentType }) => {
           const reqUrl = `${typeof window !== 'undefined' ? window.location.origin : 'https://tezi.uz'}/?view=requisites&token=${integration.bloggerCabinetToken || integration.id}`;
+          const currency = String(integration.currency || 'UZS').toUpperCase();
 
           return (
             <div
@@ -811,11 +830,11 @@ export default function FinancierWorkspaceView({
                     <span className="text-[11px] text-neutral-500 font-medium">
                       {lang === 'ru' ? 'Слотов:' : 'Slotlar:'} <strong className="text-black">{integration.slotsCount}</strong>
                       {' • '}
-                      {lang === 'ru' ? 'Бюджет:' : 'Byudjet:'} <strong className="text-black">{formatPrice(total)} UZS</strong>
+                      {lang === 'ru' ? 'Бюджет:' : 'Byudjet:'} <strong className="text-black">{formatPrice(total)} {currency}</strong>
                       {paid > 0 && (
                         <>
                           {' • '}
-                          {lang === 'ru' ? 'Оплачено:' : 'To‘langan:'} <strong className="text-emerald-700">{formatPrice(paid)} UZS</strong>
+                          {lang === 'ru' ? 'Оплачено:' : 'To‘langan:'} <strong className="text-emerald-700">{formatPrice(paid)} {currency}</strong>
                         </>
                       )}
                     </span>
@@ -831,7 +850,7 @@ export default function FinancierWorkspaceView({
                     {lang === 'ru' ? 'К выплате' : lang === 'uz' ? 'To‘lanadigan summa' : 'Amount Due'}
                   </span>
                   <div className="text-sm sm:text-base font-black text-indigo-700 tabular-nums">
-                    {formatPrice(amountDue)} <span className="text-[10px] font-bold">UZS</span>
+                    {formatPrice(amountDue)} <span className="text-[10px] font-bold">{currency}</span>
                   </div>
                   {integration.createdBy && (
                     <span className="inline-flex items-center gap-1 text-[10px] text-neutral-500 font-semibold">

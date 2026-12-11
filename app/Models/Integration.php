@@ -152,7 +152,7 @@ class Integration extends Model
         return $normA !== '' && $normA === $normB;
     }
 
-    public function syncWithReports(): bool
+    public function syncWithReports(bool $preserveStage = false): bool
     {
         if (!$this->exists || !$this->project_id || empty($this->blogger_name)) {
             return false;
@@ -332,12 +332,18 @@ class Integration extends Model
             }
         }
 
-        $allDone = ($slotsCount > 0 && $publishedSlotsCount >= $slotsCount);
-        if (!$allDone && ($this->kanban_stage === 'completed' || $this->status === 'completed')) {
-            $this->kanban_stage = 'paid_in_progress';
-            $this->status = 'active';
-        } elseif (empty($this->kanban_stage) || in_array($this->kanban_stage, ['wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'], true)) {
-            $this->kanban_stage = 'paid_in_progress';
+        if (!$preserveStage) {
+            $allDone = ($slotsCount > 0 && $publishedSlotsCount >= $slotsCount);
+            $prePaymentStages = array_values(array_unique(array_merge(
+                ['wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'],
+                KanbanColumn::getPaymentReadyStageIds()
+            )));
+            if (!$allDone && ($this->kanban_stage === 'completed' || $this->status === 'completed')) {
+                $this->kanban_stage = 'paid_in_progress';
+                $this->status = 'active';
+            } elseif (empty($this->kanban_stage) || in_array($this->kanban_stage, $prePaymentStages, true)) {
+                $this->kanban_stage = 'paid_in_progress';
+            }
         }
 
         return $this->saveQuietly();

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\ChatMessage;
 use App\Models\Integration;
+use App\Models\KanbanColumn;
 use App\Models\Report;
 use App\Services\InstagramApiService;
 use App\Services\TelegramService;
@@ -58,12 +59,15 @@ class IntegrationController extends Controller
         return $normalized;
     }
 
-    public function formatIntegration(Integration $integration): array
+    public function formatIntegration(Integration $integration, ?array $paymentStageIds = null): array
     {
         if (blank($integration->blogger_cabinet_token)) {
             $integration->blogger_cabinet_token = Integration::generateCabinetToken($integration->blogger_name ?: 'blogger');
             $integration->saveQuietly();
         }
+
+        $paymentStageIds = $paymentStageIds ?? KanbanColumn::getPaymentReadyStageIds();
+        $isPaymentReadyStage = in_array((string) $integration->kanban_stage, $paymentStageIds, true);
 
         return [
             'id' => (string) $integration->id,
@@ -92,7 +96,7 @@ class IntegrationController extends Controller
             'subscribersUpdatedAt' => $integration->subscribers_updated_at ? $integration->subscribers_updated_at->toISOString() : null,
             'subscribersHistory' => $integration->subscribers_history ?? [],
             'requisites' => $integration->requisites,
-            'pendingReceipt' => $integration->kanban_stage === 'ready_for_payment'
+            'pendingReceipt' => $isPaymentReadyStage
                 ? Cache::get("tg_int_receipt:{$integration->id}")
                 : null,
             'pendingCommission' => 0,
@@ -113,8 +117,10 @@ class IntegrationController extends Controller
             $query->whereIn('project_id', $scopedProjectIds);
         }
 
+        $paymentStageIds = KanbanColumn::getPaymentReadyStageIds();
+
         return response()->json(
-            $query->get()->map(fn($integration) => $this->formatIntegration($integration))
+            $query->get()->map(fn($integration) => $this->formatIntegration($integration, $paymentStageIds))
         );
     }
 
@@ -493,7 +499,7 @@ class IntegrationController extends Controller
         }
 
         $integration->refresh();
-        $integration->syncWithReports();
+        $integration->syncWithReports($request->has('kanbanStage'));
         $integration->refresh();
 
         $stageMoved = $previousKanbanStage !== $integration->kanban_stage;
@@ -897,8 +903,8 @@ class IntegrationController extends Controller
         }
 
         $updateData = ['requisites' => $requisitesRecord];
-        if (in_array($integration->kanban_stage, ['negotiations', 'contract', 'requisites_pending', null])) {
-            $updateData['kanban_stage'] = 'ready_for_payment';
+        if (in_array($integration->kanban_stage, ['wishlist', 'negotiation', 'negotiations', 'contract', 'requisites_pending', null], true)) {
+            $updateData['kanban_stage'] = KanbanColumn::getPrimaryPaymentStageId();
         }
 
         $integration->update($updateData);
@@ -1295,7 +1301,6 @@ class IntegrationController extends Controller
         $paySlotsNow = $isRemaining ? max(1, $slotsCount - $paidSlotsBefore) : $slotsCount;
         $pricePerSlot = (float) ($integration->price_per_slot ?: ($slotsCount > 0 ? round($total / $slotsCount, 2) : $amountDue));
 
-        $autoPurpose = TelegramService::buildIntegrationPaymentPurpose($integration);
         $reqs = is_array($integration->requisites) ? $integration->requisites : [];
         if (empty($reqs)) {
             $reqModel = \App\Models\BloggerRequisite::where('integration_id', $integration->id)->first();
@@ -1312,7 +1317,6 @@ class IntegrationController extends Controller
         $extraComment = !empty($options['comments']) ? trim((string) $options['comments']) : '';
 
         $commentParts = array_filter([
-            "Цель: {$autoPurpose}",
             $recipient !== '' ? "Кому: {$recipient}" : null,
             $card !== '' ? "Карта/счёт: {$card}" : null,
             $extraComment !== '' ? $extraComment : null,
@@ -1341,7 +1345,11 @@ class IntegrationController extends Controller
 
         $integration->syncWithReports();
         $integration->refresh();
-        if (empty($integration->kanban_stage) || in_array($integration->kanban_stage, ['wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'], true)) {
+        $prePaymentStages = array_values(array_unique(array_merge(
+            ['wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'],
+            KanbanColumn::getPaymentReadyStageIds()
+        )));
+        if (empty($integration->kanban_stage) || in_array($integration->kanban_stage, $prePaymentStages, true)) {
             $integration->kanban_stage = 'paid_in_progress';
         }
         $integration->status = 'active';
@@ -1382,19 +1390,21 @@ class IntegrationController extends Controller
         bool $cardNewlyProvided = false,
         bool $stageChanged = false
     ): void {
-        if ($integration->status === 'completed' || $integration->kanban_stage === 'paid_in_progress') {
+        $isPaymentReadyStage = KanbanColumn::isPaymentReadyStage($integration->kanban_stage);
+
+        if ($integration->status === 'completed' || !$isPaymentReadyStage) {
+            if ($stageChanged) {
+                Cache::forget("tg_int_req_notified:{$integration->id}");
+                try {
+                    TelegramService::clearTargetNotificationKeyboards('integration', (int) $integration->id);
+                } catch (\Throwable $e) {
+                    Log::warning('Failed to clear Telegram requisites keyboards on stage move: ' . $e->getMessage());
+                }
+            }
             return;
         }
 
-        $isPaymentReadyStage = $integration->kanban_stage === 'ready_for_payment';
-        if (!$isPaymentReadyStage && !empty($integration->kanban_stage) && class_exists(\App\Models\KanbanColumn::class)) {
-            $col = \App\Models\KanbanColumn::where('id', $integration->kanban_stage)->first();
-            if ($col && preg_match('/получен.*реквизит|готов.*оплат|к\s*оплат|ожидает\s*оплат|выплат|to.?lov.*tayyor/iu', (string) ($col->title ?? ''))) {
-                $isPaymentReadyStage = true;
-            }
-        }
-
-        if (!$cardNewlyProvided && !($stageChanged && $isPaymentReadyStage)) {
+        if (!$cardNewlyProvided && !$stageChanged) {
             return;
         }
 

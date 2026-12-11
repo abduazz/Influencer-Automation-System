@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Report;
 use App\Models\Integration;
+use App\Models\KanbanColumn;
 use App\Services\TelegramService;
 use Illuminate\Http\Request;
 use App\Services\SubdomainService;
@@ -331,8 +332,12 @@ class ReportController extends Controller
                             ->where('id', '!=', $report->id)
                             ->get()
                             ->contains(fn ($r) => $r->channel_blogger && Integration::bloggerNamesMatch($r->channel_blogger, $cleanBloggerName));
+                        $prePaymentStages = array_values(array_unique(array_merge(
+                            ['wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'],
+                            KanbanColumn::getPaymentReadyStageIds()
+                        )));
                         $isPrePaymentStage = empty($existingIntegration->kanban_stage)
-                            || in_array($existingIntegration->kanban_stage, ['wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'], true);
+                            || in_array($existingIntegration->kanban_stage, $prePaymentStages, true);
 
                         if ($paymentType === 'remaining') {
                             $newPaidSlotsCount = min($existingIntegration->slots_count, $existingIntegration->paid_slots_count + $groupPaidSlotsCount);
@@ -373,7 +378,7 @@ class ReportController extends Controller
                             }
                         }
 
-                        if (empty($existingIntegration->kanban_stage) || in_array($existingIntegration->kanban_stage, ['wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'], true)) {
+                        if (empty($existingIntegration->kanban_stage) || in_array($existingIntegration->kanban_stage, $prePaymentStages, true)) {
                             $existingIntegrationUpdate['kanban_stage'] = 'paid_in_progress';
                         }
                         $existingIntegrationUpdate['status'] = 'active';

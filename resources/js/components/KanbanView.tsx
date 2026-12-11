@@ -494,7 +494,7 @@ export default function KanbanView({
     if (systemCol) return systemCol;
     // 3. Fallback: match by title keywords if renamed in production
     const titleMatch = columns.find(c =>
-      /готов.*оплат|ready.*pay|to.lov.*tayyor/i.test(c.title) ||
+      /rekvizitlari\s*olindi|готов.*оплат|ready.*pay|to.lov.*tayyor/i.test(c.title) ||
       (/оплат|pay|to.lov/i.test(c.title) && c.id !== 'paid_in_progress')
     );
     if (titleMatch) return titleMatch;

@@ -155,7 +155,7 @@ export default function App() {
   // Whitelisted Users & Role State (server-verified session)
   const [allowedUsers, setAllowedUsers] = useState<AllowedUser[]>(() => initialBootstrap?.users || INITIAL_ALLOWED_USERS);
   const [allowedUsersLoading, setAllowedUsersLoading] = useState(() => !initialBootstrap?.users);
-  const [loading, setLoading] = useState(() => !initialBootstrap);
+  const [loading, setLoading] = useState(() => !initialBootstrap?.integrations);
 
   const [currentUser, setCurrentUser] = useState<AllowedUser | null>(() => initialBootstrap?.currentUser || null);
   const [authChecked, setAuthChecked] = useState<boolean>(() => Boolean(initialBootstrap?.currentUser));

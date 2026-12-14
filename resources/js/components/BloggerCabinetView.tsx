@@ -85,6 +85,9 @@ const compressImage = (file: File, maxWidth = 1200, maxHeight = 1200, quality = 
     reader.readAsDataURL(file);
   });
 };
+const isScreenshotValue = (val?: string | null): boolean =>
+  typeof val === 'string' && (val.startsWith('data:image/') || val.includes('/api/media/'));
+
 export default function BloggerCabinetView({
   projects,
   integrations,
@@ -245,7 +248,7 @@ export default function BloggerCabinetView({
     const submittedData = existingSub?.data || {};
     for (let i = 1; i <= effSlots; i++) {
       const key = `slot_${i}`;
-      if (submittedData[key] && submittedData[key].startsWith('data:image/')) {
+      if (isScreenshotValue(submittedData[key])) {
         initialPreviews[key] = submittedData[key];
       } else if (submittedData[key] && !submittedData[key].startsWith('http')) {
         initialPreviews[key] = 'mock-file-url';
@@ -329,8 +332,8 @@ export default function BloggerCabinetView({
       const key = `slot_${i}`;
       initialData[key] = submittedData[key] || '';
 
-      // If it's a base64 image submission, load it directly into previews; otherwise mock preview
-      if (submittedData[key] && submittedData[key].startsWith('data:image/')) {
+      // If it's a base64 or media image submission, load it directly into previews; otherwise mock preview
+      if (isScreenshotValue(submittedData[key])) {
         initialPreviews[key] = submittedData[key];
       } else if (submittedData[key] && !submittedData[key].startsWith('http')) {
         initialPreviews[key] = 'mock-file-url';
@@ -513,7 +516,7 @@ export default function BloggerCabinetView({
 
     const isScreenshotAllowed = _format === 'Stories';
 
-    if (url.startsWith('data:image/') || url.startsWith('mock')) {
+    if (isScreenshotValue(url) || url.startsWith('mock')) {
       if (!isScreenshotAllowed) {
         return { valid: false, errorKey: 'screenshotNotAllowed' };
       }
@@ -838,7 +841,7 @@ export default function BloggerCabinetView({
                     <div key={key} className="flex justify-between py-1 border-b border-neutral-50 last:border-0 font-mono">
                       <span className="text-neutral-400">{key}:</span>
                       <span className="font-bold text-black truncate max-w-[180px]">
-                        {typeof val === 'string' && val.startsWith('data:image/')
+                        {isScreenshotValue(val as string)
                           ? (lang === 'ru' ? '📸 Скриншот' : lang === 'uz' ? '📸 Skrinshot' : '📸 Screenshot')
                           : val}
                       </span>
@@ -896,7 +899,7 @@ export default function BloggerCabinetView({
                           </span>
                         </div>
                         <span className="font-mono text-black truncate max-w-[240px] select-all font-bold">
-                          {formData[slotKey]?.startsWith('data:image/')
+                          {isScreenshotValue(formData[slotKey])
                             ? (lang === 'ru' ? '📸 Скриншот' : lang === 'uz' ? '📸 Skrinshot' : '📸 Screenshot')
                             : formData[slotKey] || '—'}
                         </span>
@@ -1079,7 +1082,7 @@ export default function BloggerCabinetView({
 
                     const slotVal = formData[slotKey] || '';
                     const isScreenshotAllowed = slotFormat === 'Stories';
-                    const isImageValue = slotVal.startsWith('data:image/') || slotVal.startsWith('mock') || !!filePreviews[slotKey];
+                    const isImageValue = isScreenshotValue(slotVal) || slotVal.startsWith('mock') || !!filePreviews[slotKey];
                     const currentMode = isScreenshotAllowed
                       ? (slotInputModes[slotKey] || (isImageValue ? 'screenshot' : 'screenshot'))
                       : 'link';
@@ -1228,13 +1231,17 @@ export default function BloggerCabinetView({
                                     if (src) {
                                       const win = window.open();
                                       if (win) {
-                                        win.document.write(`<img src="${src}" style="max-width:100%; height:auto;" />`);
+                                        if (src.startsWith('data:image/')) {
+                                          win.document.write(`<img src="${src}" style="max-width:100%; height:auto;" />`);
+                                        } else {
+                                          win.location.href = src;
+                                        }
                                       }
                                     }
                                   }}
                                   title={lang === 'ru' ? 'Нажмите, чтобы открыть фото' : lang === 'uz' ? 'Rasmni ochish uchun bosing' : 'Click to view image'}
                                 >
-                                  {filePreviews[slotKey] || slotVal.startsWith('data:image/') ? (
+                                  {filePreviews[slotKey] || isScreenshotValue(slotVal) ? (
                                     <img src={filePreviews[slotKey] || slotVal} alt="Screenshot" className="w-full h-full object-cover" />
                                   ) : (
                                     <CheckCircle className="w-5 h-5 text-emerald-600" />
@@ -1273,7 +1280,7 @@ export default function BloggerCabinetView({
                           ) : currentMode === 'screenshot' ? (
                             /* SCREENSHOT FILE UPLOAD COMPONENT */
                             <div className="space-y-1">
-                              {filePreviews[slotKey] || slotVal.startsWith('data:image/') ? (
+                              {filePreviews[slotKey] || isScreenshotValue(slotVal) ? (
                                 <div className="flex items-center gap-2.5 p-1.5 bg-neutral-50 border border-neutral-200 rounded-md">
                                   <div
                                     className="w-8 h-8 rounded bg-white overflow-hidden border border-neutral-200 shrink-0 cursor-pointer"
@@ -1282,7 +1289,11 @@ export default function BloggerCabinetView({
                                       if (src) {
                                         const win = window.open();
                                         if (win) {
-                                          win.document.write(`<img src="${src}" style="max-width:100%; height:auto;" />`);
+                                          if (src.startsWith('data:image/')) {
+                                            win.document.write(`<img src="${src}" style="max-width:100%; height:auto;" />`);
+                                          } else {
+                                            win.location.href = src;
+                                          }
                                         }
                                       }
                                     }}
@@ -1405,7 +1416,7 @@ export default function BloggerCabinetView({
                                             ? `e.g. https://t.me/channel_name/123 (${slotFormat})`
                                             : `e.g. https://youtube.com/watch?v=abc123xyz (${slotFormat})`
                                       }
-                                      value={slotVal.startsWith('data:image/') || slotVal.startsWith('mock') ? '' : slotVal}
+                                      value={isScreenshotValue(slotVal) || slotVal.startsWith('mock') ? '' : slotVal}
                                       onChange={(e) => handleLinkChange(slotKey, e.target.value)}
                                       onBlur={(e) => {
                                         let v = e.target.value.trim();
@@ -1537,14 +1548,20 @@ export default function BloggerCabinetView({
                             {Object.entries(sub.data).map(([key, val]) => (
                               <div key={key} className="flex items-center gap-1.5 font-medium">
                                 <span className="font-mono text-neutral-400 uppercase text-[8px] bg-neutral-50 border border-neutral-200 px-1 py-0.2 rounded">{key}:</span>
-                                {typeof val === 'string' && val.startsWith('data:image/') ? (
+                                {isScreenshotValue(val as string) ? (
                                   <div className="flex items-center gap-2">
                                     <img
                                       src={val}
                                       alt="Screenshot"
                                       onClick={() => {
                                         const w = window.open();
-                                        if (w) w.document.write(`<img src="${val}" style="max-width:100%; height:auto;" />`);
+                                        if (w) {
+                                          if ((val as string).startsWith('data:image/')) {
+                                            w.document.write(`<img src="${val}" style="max-width:100%; height:auto;" />`);
+                                          } else {
+                                            w.location.href = val as string;
+                                          }
+                                        }
                                       }}
                                       className="w-8 h-8 object-cover rounded border border-neutral-250 cursor-pointer hover:border-black transition"
                                     />

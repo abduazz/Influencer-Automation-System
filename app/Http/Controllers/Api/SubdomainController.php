@@ -14,11 +14,11 @@ class SubdomainController extends Controller
     /**
      * List all subdomains with associated project statistics.
      */
-    public function index(): JsonResponse
+    public function getItemsArray($preloadedProjects = null): array
     {
-        $allProjects = Project::all();
+        $allProjects = $preloadedProjects ?? Project::all();
 
-        $subdomains = Subdomain::orderBy('id', 'asc')->get()->map(function (Subdomain $sub) use ($allProjects) {
+        return Subdomain::orderBy('id', 'asc')->get()->map(function (Subdomain $sub) use ($allProjects) {
             $slug = (string) $sub->slug;
 
             $matchedProjects = $allProjects->filter(function ($project) use ($slug) {
@@ -42,12 +42,15 @@ class SubdomainController extends Controller
                         'subdomain' => $p->subdomain ?? '1',
                         'monthlyLimit' => $p->monthly_limit,
                     ];
-                }),
+                })->values()->all(),
                 'createdAt' => $sub->created_at ? $sub->created_at->format('Y-m-d') : '',
             ];
-        });
+        })->values()->all();
+    }
 
-        return response()->json($subdomains);
+    public function index(): JsonResponse
+    {
+        return response()->json($this->getItemsArray());
     }
 
     /**

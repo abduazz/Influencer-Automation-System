@@ -13,19 +13,23 @@ use Illuminate\Support\Facades\Schema;
 
 class OneTimePaymentController extends Controller
 {
-    public function index()
+    public function getItemsArray(): array
     {
         if (!Schema::hasTable('one_time_payments')) {
-            return response()->json([]);
+            return [];
         }
 
-        $items = OneTimePayment::orderByDesc('submitted_at')
+        return OneTimePayment::orderByDesc('submitted_at')
             ->orderByDesc('id')
             ->get()
             ->map(fn (OneTimePayment $item) => $this->formatItem($item))
-            ->values();
+            ->values()
+            ->all();
+    }
 
-        return response()->json($items);
+    public function index()
+    {
+        return response()->json($this->getItemsArray());
     }
 
     public function store(Request $request)

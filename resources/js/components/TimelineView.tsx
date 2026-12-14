@@ -3993,7 +3993,7 @@ export default function TimelineView({
                       <label className="block text-xs font-bold text-emerald-900 mb-1">
                         Ссылка на вышедший пост / Reels / ролик или скриншот
                       </label>
-                      {modalPublishedUrl && (modalPublishedUrl.startsWith('data:image/') || modalPublishedUrl.startsWith('blob:')) ? (
+                      {modalPublishedUrl && (modalPublishedUrl.startsWith('data:image/') || modalPublishedUrl.startsWith('blob:') || modalPublishedUrl.includes('/api/media/')) ? (
                         <div className="flex items-center gap-3 p-2 bg-emerald-50 border border-emerald-200 rounded-xl">
                           <img
                             src={modalPublishedUrl}
@@ -4001,7 +4001,13 @@ export default function TimelineView({
                             className="w-12 h-12 object-cover rounded-lg border border-emerald-300 cursor-pointer shadow-2xs hover:opacity-90 transition"
                             onClick={() => {
                               const w = window.open();
-                              if (w) w.document.write(`<img src="${modalPublishedUrl}" style="max-width:100%; height:auto;" />`);
+                              if (w) {
+                                if (modalPublishedUrl.startsWith('data:image/') || modalPublishedUrl.startsWith('blob:')) {
+                                  w.document.write(`<img src="${modalPublishedUrl}" style="max-width:100%; height:auto;" />`);
+                                } else {
+                                  w.location.href = modalPublishedUrl;
+                                }
+                              }
                             }}
                             title="Нажмите для увеличения"
                           />

@@ -108,16 +108,39 @@ const BOOTSTRAP_CACHE_KEY = 'tezi_bootstrap_cache_v1';
 export function getInitialBootstrapData(): Partial<BootstrapData> | null {
   if (typeof window === 'undefined') return null;
 
+  let cachedData: Partial<BootstrapData> | null = null;
+  try {
+    const cached = localStorage.getItem(BOOTSTRAP_CACHE_KEY);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (parsed && typeof parsed === 'object') {
+        cachedData = parsed;
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to parse local bootstrap cache', err);
+  }
+
   // 1. First priority: Server-inlined script tag (rendered in initial HTML, 0 network latency)
   try {
     const serverScript = document.getElementById('server-bootstrap-data');
     if (serverScript && serverScript.textContent) {
-      const data = JSON.parse(serverScript.textContent);
-      if (data && typeof data === 'object') {
-        try {
-          localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(data));
-        } catch {}
-        return data;
+      const serverData = JSON.parse(serverScript.textContent);
+      if (serverData && typeof serverData === 'object') {
+        // Full SSR payload (e.g. guest cabinet/requisites) takes precedence as-is
+        if (Array.isArray(serverData.integrations)) {
+          return serverData;
+        }
+        // Shell SSR payload (currentUser, projects, users, subdomains, kanbanColumns):
+        // merge with cached lists only if they belong to the same authenticated user
+        const sameCachedUser =
+          cachedData &&
+          Array.isArray(cachedData.integrations) &&
+          (!cachedData.currentUser?.id ||
+            !serverData.currentUser?.id ||
+            String(cachedData.currentUser.id) === String(serverData.currentUser.id));
+
+        return sameCachedUser ? { ...cachedData, ...serverData } : serverData;
       }
     }
   } catch (err) {
@@ -125,19 +148,7 @@ export function getInitialBootstrapData(): Partial<BootstrapData> | null {
   }
 
   // 2. Second priority: LocalStorage cache (instant hydration on subsequent visits/reloads)
-  try {
-    const cached = localStorage.getItem(BOOTSTRAP_CACHE_KEY);
-    if (cached) {
-      const data = JSON.parse(cached);
-      if (data && typeof data === 'object') {
-        return data;
-      }
-    }
-  } catch (err) {
-    console.warn('Failed to parse local bootstrap cache', err);
-  }
-
-  return null;
+  return cachedData;
 }
 
 export function saveBootstrapCache(data: BootstrapData): void {

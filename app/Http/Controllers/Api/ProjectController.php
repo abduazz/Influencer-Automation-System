@@ -10,23 +10,9 @@ use App\Services\SubdomainService;
 
 class ProjectController extends Controller
 {
-    public function index(?Request $request = null)
+    public function formatProjectsCollection($projects): array
     {
-        $request = $request ?? request();
-        $subdomain = SubdomainService::resolve($request);
-
-        $query = Project::query();
-        if ($subdomain !== null && $subdomain !== 'timeline') {
-            if ($subdomain === '1') {
-                $query->where(function ($q) {
-                    $q->where('subdomain', '1')->orWhereNull('subdomain')->orWhere('subdomain', '');
-                });
-            } else {
-                $query->where('subdomain', $subdomain);
-            }
-        }
-
-        return response()->json($query->get()->map(function ($project) {
+        return $projects->map(function ($project) {
             return [
                 'id' => (string) $project->id,
                 'name' => $project->name,
@@ -39,9 +25,47 @@ class ProjectController extends Controller
                 'telegramSubmissionsTopicId' => $project->telegram_submissions_topic_id ?? '',
                 'monthlyLimit' => $project->monthly_limit !== null ? (int) $project->monthly_limit : null,
                 'subdomain' => $project->subdomain ?? '1',
-                'createdAt' => $project->created_at->format('Y-m-d'),
+                'createdAt' => $project->created_at ? $project->created_at->format('Y-m-d') : '',
             ];
-        }));
+        })->values()->all();
+    }
+
+    public function getItemsArray(?Request $request = null, $preloadedProjects = null): array
+    {
+        $request = $request ?? request();
+        $subdomain = SubdomainService::resolve($request);
+
+        if ($preloadedProjects !== null) {
+            $projects = $preloadedProjects;
+            if ($subdomain !== null && $subdomain !== 'timeline') {
+                $projects = $projects->filter(function ($project) use ($subdomain) {
+                    $pSub = (string) ($project->subdomain ?? '1');
+                    if ($subdomain === '1') {
+                        return $pSub === '1' || $pSub === '';
+                    }
+                    return $pSub === $subdomain;
+                });
+            }
+            return $this->formatProjectsCollection($projects);
+        }
+
+        $query = Project::query();
+        if ($subdomain !== null && $subdomain !== 'timeline') {
+            if ($subdomain === '1') {
+                $query->where(function ($q) {
+                    $q->where('subdomain', '1')->orWhereNull('subdomain')->orWhere('subdomain', '');
+                });
+            } else {
+                $query->where('subdomain', $subdomain);
+            }
+        }
+
+        return $this->formatProjectsCollection($query->get());
+    }
+
+    public function index(?Request $request = null)
+    {
+        return response()->json($this->getItemsArray($request));
     }
 
     public function store(Request $request)

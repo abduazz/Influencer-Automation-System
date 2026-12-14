@@ -54,16 +54,13 @@ Route::get('/{any}', function (Request $request) {
 
             if ($integration) {
                 $intCtrl = app(\App\Http\Controllers\Api\IntegrationController::class);
+                $subCtrl = app(\App\Http\Controllers\Api\BloggerSubmissionController::class);
                 $project = $integration->project;
-                $submissions = \App\Models\BloggerSubmission::where('integration_id', $integration->id)->get()->map(function ($sub) {
-                    return [
-                        'id' => (string) $sub->id,
-                        'integrationId' => (string) $sub->integration_id,
-                        'submittedAt' => $sub->submitted_at ? $sub->submitted_at->toISOString() : now()->toISOString(),
-                        'status' => $sub->status,
-                        'data' => $sub->data ?? [],
-                    ];
-                })->toArray();
+                $submissions = \App\Models\BloggerSubmission::where('integration_id', $integration->id)
+                    ->get()
+                    ->map(fn ($sub) => $subCtrl->formatSubmission($sub))
+                    ->values()
+                    ->toArray();
 
                 $bootstrapData = [
                     'users' => [],
@@ -121,7 +118,9 @@ Route::get('/{any}', function (Request $request) {
                     'reports' => [],
                     'submissions' => [],
                     'kanbanColumns' => [],
-                    'bloggerRequisites' => $integration->requisites ? [$integration->requisites] : [],
+                    'bloggerRequisites' => $integration->requisites
+                        ? [$intCtrl->sanitizeRequisitesScans($integration->requisites, (int) $integration->id)]
+                        : [],
                     'activeSubdomain' => '1',
                 ];
             } else {
@@ -185,8 +184,7 @@ Route::get('/{any}', function (Request $request) {
                         }
                     }
                 }
-                $bootstrapData = app(BootstrapController::class)->getBootstrapData($request);
-                $bootstrapData['currentUser'] = $authService->formatUserPayload($authUser);
+                $bootstrapData = app(BootstrapController::class)->getShellBootstrapData($request, $authUser);
             } else {
                 $bootstrapData = null;
             }

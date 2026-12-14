@@ -2034,7 +2034,7 @@ export default function ReportsFeedView({
                 if (modalReceipts.length === 0) return null;
                 const activeIndex = Math.min(activeReceiptIndex, modalReceipts.length - 1);
                 const currentReceipt = modalReceipts[activeIndex];
-                const isImage = currentReceipt.startsWith('data:image/') || currentReceipt.startsWith('http');
+                const isImage = currentReceipt.startsWith('data:image/') || currentReceipt.startsWith('http') || currentReceipt.startsWith('/api/media/');
 
                 return (
                   <div className="space-y-2 text-left border-t border-neutral-100 pt-3">
@@ -2081,7 +2081,13 @@ export default function ReportsFeedView({
                           className="max-w-full max-h-68 object-contain rounded cursor-pointer hover:opacity-95 transition"
                           onClick={() => {
                             const w = window.open();
-                            if (w) w.document.write(`<img src="${currentReceipt}" style="max-width:100%; height:auto;" />`);
+                            if (w) {
+                              if (currentReceipt.startsWith('data:image/')) {
+                                w.document.write(`<img src="${currentReceipt}" style="max-width:100%; height:auto;" />`);
+                              } else {
+                                w.location.href = currentReceipt;
+                              }
+                            }
                           }}
                           title={lang === 'ru' ? 'Нажмите для открытия в новом окне' : 'Click to open in new tab'}
                         />
@@ -2142,7 +2148,7 @@ export default function ReportsFeedView({
                             className={`relative flex-shrink-0 w-12 h-12 rounded-lg border-2 overflow-hidden transition cursor-pointer ${tIdx === activeIndex ? 'border-black ring-2 ring-black/20' : 'border-neutral-200 opacity-60 hover:opacity-100'
                               }`}
                           >
-                            {thumb.startsWith('data:image/') || thumb.startsWith('http') ? (
+                            {thumb.startsWith('data:image/') || thumb.startsWith('http') || thumb.startsWith('/api/media/') ? (
                               <img src={thumb} alt={`Thumb ${tIdx + 1}`} className="w-full h-full object-cover" />
                             ) : (
                               <div className="w-full h-full flex items-center justify-center bg-neutral-100 text-[9px] font-black text-red-600">PDF</div>

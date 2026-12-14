@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Project;
+use App\Models\User;
 use App\Services\AuthService;
 use App\Services\SubdomainService;
 use Illuminate\Http\JsonResponse;
@@ -10,6 +12,32 @@ use Illuminate\Http\Request;
 
 class BootstrapController extends Controller
 {
+    /**
+     * Lightweight SSR shell payload for initial HTML render (excludes heavy transactional tables).
+     */
+    public function getShellBootstrapData(?Request $request = null, ?User $authUser = null): array
+    {
+        $request = $request ?? request();
+        $authService = app(AuthService::class);
+        $authUser = $authUser ?? $authService->resolveUserFromRequest($request);
+        $userCtrl = app(UserController::class);
+        $projCtrl = app(ProjectController::class);
+        $subdomainCtrl = app(SubdomainController::class);
+        $kanbanCtrl = app(KanbanColumnController::class);
+
+        $allProjects = Project::all();
+
+        return [
+            'users' => $userCtrl->getItemsArray(),
+            'projects' => $projCtrl->getItemsArray($request, $allProjects),
+            'allProjects' => $projCtrl->formatProjectsCollection($allProjects),
+            'subdomains' => $subdomainCtrl->getItemsArray($allProjects),
+            'kanbanColumns' => $kanbanCtrl->getItemsArray(),
+            'activeSubdomain' => SubdomainService::resolve($request),
+            'currentUser' => $authUser ? $authService->formatUserPayload($authUser) : null,
+        ];
+    }
+
     public function getBootstrapData(?Request $request = null): array
     {
         $request = $request ?? request();
@@ -26,31 +54,20 @@ class BootstrapController extends Controller
         $oneTimeCtrl = app(OneTimePaymentController::class);
         $otherOrderCtrl = app(OtherPaymentOrderController::class);
 
+        $allProjects = Project::all();
+
         return [
-            'users' => $userCtrl->index()->getData(true),
-            'projects' => $projCtrl->index($request)->getData(true),
-            'allProjects' => \App\Models\Project::all()->map(fn($p) => [
-                'id' => (string) $p->id,
-                'name' => $p->name,
-                'prefix' => $p->prefix ?? '',
-                'description' => $p->description ?? '',
-                'telegramThreadId' => $p->telegram_thread_id ?? '',
-                'telegramSubmissionsThreadId' => $p->telegram_submissions_thread_id ?? '',
-                'telegramChatId' => $p->telegram_chat_id ?? '',
-                'telegramTopicId' => $p->telegram_topic_id ?? '',
-                'telegramSubmissionsTopicId' => $p->telegram_submissions_topic_id ?? '',
-                'monthlyLimit' => $p->monthly_limit !== null ? (int) $p->monthly_limit : null,
-                'subdomain' => $p->subdomain ?? '1',
-                'createdAt' => $p->created_at->format('Y-m-d'),
-            ])->toArray(),
-            'subdomains' => $subdomainCtrl->index()->getData(true),
-            'integrations' => $intCtrl->index($request)->getData(true),
-            'reports' => $repCtrl->index($request)->getData(true),
-            'submissions' => $subCtrl->index($request)->getData(true),
-            'kanbanColumns' => $kanbanCtrl->index()->getData(true),
-            'bloggerRequisites' => $intCtrl->getRequisites()->getData(true),
-            'oneTimePayments' => $oneTimeCtrl->index()->getData(true),
-            'otherPaymentOrders' => $otherOrderCtrl->index($request)->getData(true),
+            'users' => $userCtrl->getItemsArray(),
+            'projects' => $projCtrl->getItemsArray($request, $allProjects),
+            'allProjects' => $projCtrl->formatProjectsCollection($allProjects),
+            'subdomains' => $subdomainCtrl->getItemsArray($allProjects),
+            'integrations' => $intCtrl->getItemsArray($request),
+            'reports' => $repCtrl->getItemsArray($request, $allProjects),
+            'submissions' => $subCtrl->getItemsArray($request),
+            'kanbanColumns' => $kanbanCtrl->getItemsArray(),
+            'bloggerRequisites' => $intCtrl->getRequisitesArray(),
+            'oneTimePayments' => $oneTimeCtrl->getItemsArray(),
+            'otherPaymentOrders' => $otherOrderCtrl->getItemsArray($request),
             'activeSubdomain' => SubdomainService::resolve($request),
             'currentUser' => $authUser ? $authService->formatUserPayload($authUser) : null,
         ];

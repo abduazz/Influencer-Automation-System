@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\BloggerSubmissionController;
 use App\Http\Controllers\Api\BootstrapController;
 use App\Http\Controllers\Api\IntegrationController;
 use App\Http\Controllers\Api\KanbanColumnController;
+use App\Http\Controllers\Api\MediaController;
 use App\Http\Controllers\Api\OneTimePaymentController;
 use App\Http\Controllers\Api\OtherPaymentOrderController;
 use App\Http\Controllers\Api\ProjectController;
@@ -99,6 +100,28 @@ Route::post('/other-payment-orders', [OtherPaymentOrderController::class, 'store
 Route::post('/other-payment-orders/{otherPaymentOrder}/pay', [OtherPaymentOrderController::class, 'pay']);
 Route::put('/other-payment-orders/{otherPaymentOrder}', [OtherPaymentOrderController::class, 'update']);
 Route::delete('/other-payment-orders/{otherPaymentOrder}', [OtherPaymentOrderController::class, 'destroy']);
+
+Route::get('/media/reports/{report}/slots/{slot}', [MediaController::class, 'reportSlot'])
+    ->whereNumber('slot')
+    ->name('api.media.report-slot');
+Route::get('/media/reports/{report}/{index}', [MediaController::class, 'reportReceipt'])
+    ->whereNumber('index')
+    ->name('api.media.report-receipt');
+Route::get('/media/submissions/{submission}/{slot}', [MediaController::class, 'submissionSlot'])
+    ->name('api.media.submission-slot');
+Route::get('/media/requisites/{requisite}/{side}', [MediaController::class, 'requisiteScan'])
+    ->whereIn('side', ['front', 'back'])
+    ->name('api.media.requisite-scan');
+Route::get('/media/integrations/{integration}/requisites/{side}', [MediaController::class, 'integrationRequisiteScan'])
+    ->whereIn('side', ['front', 'back'])
+    ->name('api.media.integration-requisite-scan');
+Route::get('/media/integrations/{integration}/slots/{slot}', [MediaController::class, 'integrationSlot'])
+    ->whereNumber('slot')
+    ->name('api.media.integration-slot');
+Route::get('/media/integrations/{integration}/pending-receipt', [MediaController::class, 'integrationPendingReceipt'])
+    ->name('api.media.integration-pending-receipt');
+Route::get('/media/other-payment-orders/{order}/receipt', [MediaController::class, 'otherOrderReceipt'])
+    ->name('api.media.other-order-receipt');
 
 
 

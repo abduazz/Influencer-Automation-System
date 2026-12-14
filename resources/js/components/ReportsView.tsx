@@ -2178,14 +2178,20 @@ export default function ReportsView({
                             <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
                               {receipts.map((r, idx) => (
                                 <div key={idx} className="relative group aspect-square rounded-lg border border-neutral-200 overflow-hidden bg-white shadow-2xs">
-                                  {r.startsWith('data:image/') && (
+                                  {(r.startsWith('data:image/') || r.startsWith('http') || r.startsWith('/api/media/')) && (
                                     <img 
                                       src={r} 
                                       alt={`Receipt ${idx + 1}`} 
                                       className="w-full h-full object-cover cursor-pointer hover:opacity-90 transition"
                                       onClick={() => {
                                         const w = window.open();
-                                        if (w) w.document.write(`<img src="${r}" style="max-width:100%; height:auto;" />`);
+                                        if (w) {
+                                          if (r.startsWith('data:image/')) {
+                                            w.document.write(`<img src="${r}" style="max-width:100%; height:auto;" />`);
+                                          } else {
+                                            w.location.href = r;
+                                          }
+                                        }
                                       }}
                                       title={lang === 'ru' ? 'Нажмите для увеличения' : lang === 'uz' ? 'Kattalashtirish uchun bosing' : 'Click to enlarge'}
                                     />

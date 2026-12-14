@@ -91,6 +91,11 @@ class EnsureApiAuthenticated
             return true;
         }
 
+        // Signed media endpoints (valid HMAC signature required when unauthenticated)
+        if ($method === 'GET' && str_starts_with($path, 'api/media/') && $request->hasValidSignature(false)) {
+            return true;
+        }
+
         // External Telegram webhooks
         if ($method === 'POST' && (str_contains($path, 'telegram/webhook') || str_contains($path, 'telegram-gateway/webhook'))) {
             return true;

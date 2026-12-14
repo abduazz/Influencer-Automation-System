@@ -12,6 +12,7 @@ use App\Services\TelegramService;
 use App\Services\SubdomainService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class IntegrationController extends Controller
@@ -59,15 +60,60 @@ class IntegrationController extends Controller
         return $normalized;
     }
 
+    public function sanitizeRequisitesScans($reqs, int $integrationId)
+    {
+        if (!is_array($reqs)) {
+            return $reqs;
+        }
+
+        if (isset($reqs['passportFrontScan']) && MediaController::isDataUri($reqs['passportFrontScan'])) {
+            $reqs['passportFrontScan'] = MediaController::signedUrl('api.media.integration-requisite-scan', [
+                'integration' => $integrationId,
+                'side' => 'front',
+            ]);
+        }
+
+        if (isset($reqs['passportBackScan']) && MediaController::isDataUri($reqs['passportBackScan'])) {
+            $reqs['passportBackScan'] = MediaController::signedUrl('api.media.integration-requisite-scan', [
+                'integration' => $integrationId,
+                'side' => 'back',
+            ]);
+        }
+
+        return $reqs;
+    }
+
     public function formatIntegration(Integration $integration, ?array $paymentStageIds = null): array
     {
         if (blank($integration->blogger_cabinet_token)) {
-            $integration->blogger_cabinet_token = Integration::generateCabinetToken($integration->blogger_name ?: 'blogger');
-            $integration->saveQuietly();
+            $token = Integration::generateCabinetToken($integration->blogger_name ?: 'blogger');
+            DB::table('integrations')->where('id', $integration->id)->update(['blogger_cabinet_token' => $token]);
+            $integration->blogger_cabinet_token = $token;
         }
 
         $paymentStageIds = $paymentStageIds ?? KanbanColumn::getPaymentReadyStageIds();
         $isPaymentReadyStage = in_array((string) $integration->kanban_stage, $paymentStageIds, true);
+
+        $slotsConfig = is_array($integration->slots_config) ? $integration->slots_config : [];
+        foreach ($slotsConfig as $idx => $slotItem) {
+            if (is_array($slotItem) && isset($slotItem['publishedUrl']) && MediaController::isDataUri($slotItem['publishedUrl'])) {
+                $slotNum = isset($slotItem['slot']) ? (int) $slotItem['slot'] : ($idx + 1);
+                $slotsConfig[$idx]['publishedUrl'] = MediaController::signedUrl('api.media.integration-slot', [
+                    'integration' => $integration->id,
+                    'slot' => $slotNum,
+                ]);
+            }
+        }
+
+        $pendingReceipt = null;
+        if ($isPaymentReadyStage) {
+            $cachedReceipt = Cache::get("tg_int_receipt:{$integration->id}");
+            if (is_string($cachedReceipt) && $cachedReceipt !== '') {
+                $pendingReceipt = MediaController::isDataUri($cachedReceipt)
+                    ? MediaController::signedUrl('api.media.integration-pending-receipt', ['integration' => $integration->id])
+                    : $cachedReceipt;
+            }
+        }
 
         return [
             'id' => (string) $integration->id,
@@ -90,22 +136,20 @@ class IntegrationController extends Controller
             'kanbanStage' => $integration->kanban_stage,
             'createdBy' => $integration->created_by ?? '',
             'bloggerCabinetToken' => $integration->blogger_cabinet_token,
-            'slotsConfig' => $integration->slots_config ?? [],
+            'slotsConfig' => $slotsConfig,
             'comments' => $integration->comments ?? [],
             'subscribersCount' => $integration->subscribers_count ? (int) $integration->subscribers_count : null,
             'subscribersUpdatedAt' => $integration->subscribers_updated_at ? $integration->subscribers_updated_at->toISOString() : null,
             'subscribersHistory' => $integration->subscribers_history ?? [],
-            'requisites' => $integration->requisites,
-            'pendingReceipt' => $isPaymentReadyStage
-                ? Cache::get("tg_int_receipt:{$integration->id}")
-                : null,
+            'requisites' => $this->sanitizeRequisitesScans($integration->requisites, (int) $integration->id),
+            'pendingReceipt' => $pendingReceipt,
             'pendingCommission' => 0,
             'createdAt' => $integration->created_at ? $integration->created_at->toISOString() : null,
             'updatedAt' => $integration->updated_at ? $integration->updated_at->toISOString() : null,
         ];
     }
 
-    public function index(?Request $request = null)
+    public function getItemsArray(?Request $request = null): array
     {
         $request = $request ?? request();
         $scopedProjectIds = SubdomainService::getScopedProjectIds($request);
@@ -119,9 +163,19 @@ class IntegrationController extends Controller
 
         $paymentStageIds = KanbanColumn::getPaymentReadyStageIds();
 
-        return response()->json(
-            $query->get()->map(fn($integration) => $this->formatIntegration($integration, $paymentStageIds))
-        );
+        $items = [];
+        $query->chunk(50, function ($chunk) use (&$items, $paymentStageIds): void {
+            foreach ($chunk as $integration) {
+                $items[] = $this->formatIntegration($integration, $paymentStageIds);
+            }
+        });
+
+        return $items;
+    }
+
+    public function index(?Request $request = null)
+    {
+        return response()->json($this->getItemsArray($request));
     }
 
     public function store(Request $request)
@@ -378,8 +432,21 @@ class IntegrationController extends Controller
             $updateData['kanban_stage'] = $request->kanbanStage;
         if ($request->has('createdBy') && empty($integration->created_by) && !empty($request->createdBy))
             $updateData['created_by'] = $request->createdBy;
-        if ($request->has('slotsConfig'))
-            $updateData['slots_config'] = $request->slotsConfig;
+        if ($request->has('slotsConfig')) {
+            $incomingSlots = is_array($request->slotsConfig) ? $request->slotsConfig : [];
+            $existingSlots = is_array($integration->slots_config) ? $integration->slots_config : [];
+            foreach ($incomingSlots as $idx => $slotItem) {
+                if (is_array($slotItem) && isset($slotItem['publishedUrl']) && MediaController::isMediaUrl($slotItem['publishedUrl'])) {
+                    $resolved = MediaController::resolveMediaUrlToDataUri($slotItem['publishedUrl']);
+                    if ($resolved !== null) {
+                        $incomingSlots[$idx]['publishedUrl'] = $resolved;
+                    } elseif (isset($existingSlots[$idx]['publishedUrl'])) {
+                        $incomingSlots[$idx]['publishedUrl'] = $existingSlots[$idx]['publishedUrl'];
+                    }
+                }
+            }
+            $updateData['slots_config'] = $incomingSlots;
+        }
 
         $targetKanbanStage = $updateData['kanban_stage'] ?? $integration->kanban_stage;
         if ($targetKanbanStage === 'paid_in_progress') {
@@ -393,7 +460,21 @@ class IntegrationController extends Controller
         if ($request->has('comments'))
             $updateData['comments'] = $request->comments;
         if ($request->has('requisites')) {
-            $updateData['requisites'] = $request->requisites;
+            $incomingReqs = $request->requisites;
+            if (is_array($incomingReqs)) {
+                $existingReqs = is_array($integration->requisites) ? $integration->requisites : [];
+                foreach (['passportFrontScan', 'passportBackScan'] as $scanKey) {
+                    if (isset($incomingReqs[$scanKey]) && MediaController::isMediaUrl($incomingReqs[$scanKey])) {
+                        $resolved = MediaController::resolveMediaUrlToDataUri($incomingReqs[$scanKey]);
+                        if ($resolved !== null) {
+                            $incomingReqs[$scanKey] = $resolved;
+                        } elseif (isset($existingReqs[$scanKey])) {
+                            $incomingReqs[$scanKey] = $existingReqs[$scanKey];
+                        }
+                    }
+                }
+            }
+            $updateData['requisites'] = $incomingReqs;
             if (is_array($request->requisites) && !empty($request->requisites['cardNumberOrIban'])) {
                 try {
                     \App\Models\BloggerRequisite::updateOrCreate(
@@ -931,15 +1012,54 @@ class IntegrationController extends Controller
         ], 200);
     }
 
-    public function getRequisites()
+    public function getRequisitesArray(): array
     {
-        $existingReqs = \App\Models\BloggerRequisite::orderBy('submitted_at', 'desc')
+        $existingReqs = \App\Models\BloggerRequisite::select([
+            'id',
+            'integration_id',
+            'blogger_name',
+            'tax_status',
+            'full_name',
+            'passport_series_number',
+            'pinfl_or_tin',
+            'passport_issue_date',
+            'passport_issued_by',
+            'registration_address',
+            DB::raw("CASE WHEN passport_front_scan LIKE 'data:%' THEN '" . MediaController::DATA_URI_PLACEHOLDER . "' ELSE passport_front_scan END as passport_front_scan"),
+            DB::raw("CASE WHEN passport_back_scan LIKE 'data:%' THEN '" . MediaController::DATA_URI_PLACEHOLDER . "' ELSE passport_back_scan END as passport_back_scan"),
+            'card_number_or_iban',
+            'bank_name',
+            'bank_inn',
+            'mfo',
+            'transit_account',
+            'recipient_name',
+            'phone',
+            'telegram_handle',
+            'status',
+            'submitted_at',
+        ])
+            ->orderBy('submitted_at', 'desc')
             ->orderBy('id', 'desc')
             ->get();
 
         $seenIntegrationIds = $existingReqs->pluck('integration_id')->filter()->map(fn($id) => (string) $id)->all();
 
         $records = $existingReqs->map(function ($req) {
+            $frontScan = $req->passport_front_scan;
+            if ($frontScan === MediaController::DATA_URI_PLACEHOLDER || MediaController::isDataUri($frontScan)) {
+                $frontScan = MediaController::signedUrl('api.media.requisite-scan', [
+                    'requisite' => $req->id,
+                    'side' => 'front',
+                ]);
+            }
+            $backScan = $req->passport_back_scan;
+            if ($backScan === MediaController::DATA_URI_PLACEHOLDER || MediaController::isDataUri($backScan)) {
+                $backScan = MediaController::signedUrl('api.media.requisite-scan', [
+                    'requisite' => $req->id,
+                    'side' => 'back',
+                ]);
+            }
+
             return [
                 'id' => (string) $req->id,
                 'integrationId' => (string) ($req->integration_id ?? ''),
@@ -951,8 +1071,8 @@ class IntegrationController extends Controller
                 'passportIssueDate' => $req->passport_issue_date ?? '',
                 'passportIssuedBy' => $req->passport_issued_by ?? '',
                 'registrationAddress' => $req->registration_address ?? '',
-                'passportFrontScan' => $req->passport_front_scan,
-                'passportBackScan' => $req->passport_back_scan,
+                'passportFrontScan' => $frontScan,
+                'passportBackScan' => $backScan,
                 'cardNumberOrIban' => $req->card_number_or_iban ?? '',
                 'bankName' => $req->bank_name ?? '',
                 'bankInn' => $req->bank_inn ?? '',
@@ -967,39 +1087,45 @@ class IntegrationController extends Controller
         })->values()->all();
 
         // Also include any integration requisites not yet in blogger_requisites table
-        $integrationsWithReq = Integration::whereNotNull('requisites')->get();
-        foreach ($integrationsWithReq as $int) {
-            $intIdStr = (string) $int->id;
-            if (!in_array($intIdStr, $seenIntegrationIds, true) && is_array($int->requisites)) {
-                $r = $int->requisites;
-                $records[] = [
-                    'id' => $r['id'] ?? ('req-' . $int->id),
-                    'integrationId' => $intIdStr,
-                    'bloggerName' => $r['bloggerName'] ?? $int->blogger_name,
-                    'taxStatus' => $r['taxStatus'] ?? 'card_transfer',
-                    'fullName' => $r['fullName'] ?? '',
-                    'passportSeriesNumber' => $r['passportSeriesNumber'] ?? '',
-                    'pinflOrTin' => $r['pinflOrTin'] ?? '',
-                    'passportIssueDate' => $r['passportIssueDate'] ?? '',
-                    'passportIssuedBy' => $r['passportIssuedBy'] ?? '',
-                    'registrationAddress' => $r['registrationAddress'] ?? '',
-                    'passportFrontScan' => $r['passportFrontScan'] ?? null,
-                    'passportBackScan' => $r['passportBackScan'] ?? null,
-                    'cardNumberOrIban' => $r['cardNumberOrIban'] ?? '',
-                    'bankName' => $r['bankName'] ?? '',
-                    'bankInn' => $r['bankInn'] ?? '',
-                    'mfo' => $r['mfo'] ?? '',
-                    'transitAccount' => $r['transitAccount'] ?? '',
-                    'recipientName' => $r['recipientName'] ?? $r['fullName'] ?? '',
-                    'phone' => $r['phone'] ?? '',
-                    'telegramHandle' => $r['telegramHandle'] ?? '',
-                    'submittedAt' => $r['submittedAt'] ?? now()->toISOString(),
-                    'status' => $r['status'] ?? 'submitted',
-                ];
+        Integration::whereNotNull('requisites')->orderBy('id')->chunk(50, function ($chunk) use (&$records, $seenIntegrationIds): void {
+            foreach ($chunk as $int) {
+                $intIdStr = (string) $int->id;
+                if (!in_array($intIdStr, $seenIntegrationIds, true) && is_array($int->requisites)) {
+                    $r = $this->sanitizeRequisitesScans($int->requisites, (int) $int->id);
+                    $records[] = [
+                        'id' => $r['id'] ?? ('req-' . $int->id),
+                        'integrationId' => $intIdStr,
+                        'bloggerName' => $r['bloggerName'] ?? $int->blogger_name,
+                        'taxStatus' => $r['taxStatus'] ?? 'card_transfer',
+                        'fullName' => $r['fullName'] ?? '',
+                        'passportSeriesNumber' => $r['passportSeriesNumber'] ?? '',
+                        'pinflOrTin' => $r['pinflOrTin'] ?? '',
+                        'passportIssueDate' => $r['passportIssueDate'] ?? '',
+                        'passportIssuedBy' => $r['passportIssuedBy'] ?? '',
+                        'registrationAddress' => $r['registrationAddress'] ?? '',
+                        'passportFrontScan' => $r['passportFrontScan'] ?? null,
+                        'passportBackScan' => $r['passportBackScan'] ?? null,
+                        'cardNumberOrIban' => $r['cardNumberOrIban'] ?? '',
+                        'bankName' => $r['bankName'] ?? '',
+                        'bankInn' => $r['bankInn'] ?? '',
+                        'mfo' => $r['mfo'] ?? '',
+                        'transitAccount' => $r['transitAccount'] ?? '',
+                        'recipientName' => $r['recipientName'] ?? $r['fullName'] ?? '',
+                        'phone' => $r['phone'] ?? '',
+                        'telegramHandle' => $r['telegramHandle'] ?? '',
+                        'submittedAt' => $r['submittedAt'] ?? now()->toISOString(),
+                        'status' => $r['status'] ?? 'submitted',
+                    ];
+                }
             }
-        }
+        });
 
-        return response()->json($records);
+        return $records;
+    }
+
+    public function getRequisites()
+    {
+        return response()->json($this->getRequisitesArray());
     }
 
     /**
@@ -1082,7 +1208,10 @@ class IntegrationController extends Controller
                 }
                 if ($request->has('publishedUrl')) {
                     $val = trim((string) $request->input('publishedUrl', ''));
-                    if ($val !== '' && !preg_match('~^https?://~i', $val) && !str_starts_with($val, 'data:image/')) {
+                    if ($val !== '' && MediaController::isMediaUrl($val)) {
+                        $resolved = MediaController::resolveMediaUrlToDataUri($val);
+                        $val = $resolved ?: (is_string($found['publishedUrl'] ?? null) ? $found['publishedUrl'] : '');
+                    } elseif ($val !== '' && !preg_match('~^https?://~i', $val) && !str_starts_with($val, 'data:image/')) {
                         $val = 'https://' . ltrim($val, '/');
                     }
                     $slotObj['publishedUrl'] = $val !== '' ? $val : null;
@@ -1225,6 +1354,9 @@ class IntegrationController extends Controller
         $actorName = $authUser ? ($authUser->name ?: $authUser->email) : 'Financier';
 
         $rawIncoming = isset($validated['receipt']) ? trim((string) $validated['receipt']) : '';
+        if ($rawIncoming !== '' && MediaController::isMediaUrl($rawIncoming)) {
+            $rawIncoming = MediaController::resolveMediaUrlToDataUri($rawIncoming) ?? '';
+        }
         if ($rawIncoming !== '' && OtherPaymentOrderController::normalizeImageReceipt($rawIncoming) === null) {
             return response()->json([
                 'message' => 'Допускаются только изображения чеков (JPG, PNG, WebP).',

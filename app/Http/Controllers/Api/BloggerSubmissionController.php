@@ -12,12 +12,35 @@ use App\Services\SubdomainService;
 
 class BloggerSubmissionController extends Controller
 {
-    public function index(?Request $request = null)
+    public function formatSubmission(BloggerSubmission $sub): array
+    {
+        $rawData = is_array($sub->data) ? $sub->data : [];
+        $formattedData = $rawData;
+
+        foreach ($rawData as $key => $val) {
+            if (is_string($val) && preg_match('/^slot_\d+$/', $key) && MediaController::isDataUri($val)) {
+                $formattedData[$key] = MediaController::signedUrl('api.media.submission-slot', [
+                    'submission' => $sub->id,
+                    'slot' => $key,
+                ]);
+            }
+        }
+
+        return [
+            'id' => (string) $sub->id,
+            'integrationId' => (string) $sub->integration_id,
+            'submittedAt' => $sub->submitted_at ? $sub->submitted_at->toISOString() : now()->toISOString(),
+            'status' => $sub->status,
+            'data' => $formattedData,
+        ];
+    }
+
+    public function getItemsArray(?Request $request = null): array
     {
         $request = $request ?? request();
         $scopedProjectIds = SubdomainService::getScopedProjectIds($request);
 
-        $query = BloggerSubmission::query();
+        $query = BloggerSubmission::query()->orderBy('id');
 
         if ($scopedProjectIds !== null) {
             $query->whereHas('integration', function ($q) use ($scopedProjectIds) {
@@ -25,15 +48,19 @@ class BloggerSubmissionController extends Controller
             });
         }
 
-        return response()->json($query->get()->map(function ($sub) {
-            return [
-                'id' => (string) $sub->id,
-                'integrationId' => (string) $sub->integration_id,
-                'submittedAt' => $sub->submitted_at->toISOString(),
-                'status' => $sub->status,
-                'data' => $sub->data ?? [],
-            ];
-        }));
+        $items = [];
+        $query->chunk(50, function ($chunk) use (&$items): void {
+            foreach ($chunk as $sub) {
+                $items[] = $this->formatSubmission($sub);
+            }
+        });
+
+        return $items;
+    }
+
+    public function index(?Request $request = null)
+    {
+        return response()->json($this->getItemsArray($request));
     }
 
     public function store(Request $request)
@@ -123,6 +150,11 @@ class BloggerSubmissionController extends Controller
                 continue;
             }
 
+            // Existing media URL (previously uploaded screenshot)
+            if (MediaController::isMediaUrl($val)) {
+                continue;
+            }
+
             // Mock file preview simulator
             if (str_starts_with($val, 'mock')) {
                 continue;
@@ -205,6 +237,14 @@ class BloggerSubmissionController extends Controller
         $mergedData = $oldData;
         $nowIso = now()->toISOString();
         foreach ($incomingData as $k => $v) {
+            if (is_string($v) && MediaController::isMediaUrl($v)) {
+                $resolved = $oldData[$k] ?? MediaController::resolveMediaUrlToDataUri($v);
+                if (is_string($resolved) && $resolved !== '') {
+                    $mergedData[$k] = $resolved;
+                    $incomingData[$k] = $resolved;
+                    continue;
+                }
+            }
             if ($v !== null && $v !== '') {
                 $mergedData[$k] = $v;
                 if (preg_match('/^slot_\d+$/', $k)) {
@@ -306,16 +346,12 @@ class BloggerSubmissionController extends Controller
             'filled_keys' => $newlyFilledKeys,
         ]);
 
-        return response()->json([
-            'id' => (string) $sub->id,
-            'integrationId' => (string) $sub->integration_id,
-            'submittedAt' => $sub->submitted_at->toISOString(),
-            'status' => $sub->status,
-            'data' => $sub->data ?? [],
-            'integration' => $freshIntegration
-                ? app(IntegrationController::class)->formatIntegration($freshIntegration)
-                : null,
-        ], 201);
+        $payload = $this->formatSubmission($sub);
+        $payload['integration'] = $freshIntegration
+            ? app(IntegrationController::class)->formatIntegration($freshIntegration)
+            : null;
+
+        return response()->json($payload, 201);
     }
 
     public function destroy($id)

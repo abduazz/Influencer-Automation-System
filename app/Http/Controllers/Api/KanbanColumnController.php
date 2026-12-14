@@ -21,7 +21,7 @@ class KanbanColumnController extends Controller
 
     private array $systemColumnIds = ['backlog', 'ready_for_payment', 'paid_in_progress'];
 
-    public function index()
+    public function getItemsArray(): array
     {
         $columns = KanbanColumn::orderBy('position', 'asc')->get();
 
@@ -62,14 +62,19 @@ class KanbanColumnController extends Controller
             $columns = KanbanColumn::orderBy('position', 'asc')->get();
         }
 
-        return response()->json($columns->map(function ($col) {
+        return $columns->map(function ($col) {
             return [
                 'id' => $col->column_id,
                 'title' => $col->title,
                 'color' => $col->color,
                 'hidden' => (bool) $col->is_hidden,
             ];
-        }));
+        })->values()->all();
+    }
+
+    public function index()
+    {
+        return response()->json($this->getItemsArray());
     }
 
     public function sync(Request $request)

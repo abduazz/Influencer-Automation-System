@@ -20,11 +20,17 @@ class UserController extends Controller
         return app(AuthController::class)->login($request);
     }
 
+    public function getItemsArray(): array
+    {
+        return User::all()
+            ->map(fn (User $user) => $this->authService->formatUserPayload($user))
+            ->values()
+            ->all();
+    }
+
     public function index()
     {
-        return response()->json(
-            User::all()->map(fn (User $user) => $this->authService->formatUserPayload($user))
-        );
+        return response()->json($this->getItemsArray());
     }
 
     protected function requireSuperAdmin(Request $request): void

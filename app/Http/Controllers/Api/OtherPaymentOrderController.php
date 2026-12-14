@@ -10,24 +10,47 @@ use App\Services\ActivityLogger;
 use App\Services\AuthService;
 use App\Services\TelegramService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 class OtherPaymentOrderController extends Controller
 {
-    public function index(Request $request)
+    public function getItemsArray(?Request $request = null): array
     {
         if (!Schema::hasTable('other_payment_orders')) {
-            return response()->json([]);
+            return [];
         }
 
+        $request = $request ?? request();
         $authUser = app(AuthService::class)->resolveUserFromRequest($request);
         $allowedProjectIds = null;
         if ($authUser && $authUser->role->value !== 'super_admin' && !empty($authUser->allowed_projects)) {
             $allowedProjectIds = array_map('strval', $authUser->allowed_projects);
         }
 
-        $orders = OtherPaymentOrder::with('project')
+        return OtherPaymentOrder::with('project')
+            ->select([
+                'id',
+                'project_id',
+                'one_time_payment_id',
+                'recipient',
+                'card_or_requisites',
+                'purpose',
+                'amount',
+                'commission',
+                'desired_date',
+                'priority',
+                'comments',
+                DB::raw("CASE WHEN receipt LIKE 'data:%' THEN '" . MediaController::DATA_URI_PLACEHOLDER . "' ELSE receipt END as receipt"),
+                'status',
+                'created_by',
+                'paid_by',
+                'paid_at',
+                'report_id',
+                'created_at',
+                'updated_at',
+            ])
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->get()
@@ -38,9 +61,13 @@ class OtherPaymentOrderController extends Controller
                 return in_array((string) $order->project_id, $allowedProjectIds, true);
             })
             ->map(fn (OtherPaymentOrder $order) => $this->formatItem($order))
-            ->values();
+            ->values()
+            ->all();
+    }
 
-        return response()->json($orders);
+    public function index(Request $request)
+    {
+        return response()->json($this->getItemsArray($request));
     }
 
     public function store(Request $request)
@@ -177,6 +204,9 @@ class OtherPaymentOrderController extends Controller
             $newStatus = $validated['status'];
             if ($newStatus === 'paid' && $otherPaymentOrder->status !== 'paid') {
                 $candidateReceipt = $request->input('receipt');
+                if (is_string($candidateReceipt) && MediaController::isMediaUrl($candidateReceipt)) {
+                    $candidateReceipt = MediaController::resolveMediaUrlToDataUri($candidateReceipt) ?? $otherPaymentOrder->receipt;
+                }
                 $resolvedReceipt = self::normalizeImageReceipt(is_string($candidateReceipt) ? $candidateReceipt : null)
                     ?: self::normalizeImageReceipt($otherPaymentOrder->receipt);
 
@@ -251,6 +281,10 @@ class OtherPaymentOrderController extends Controller
         $actorName = $authUser ? ($authUser->name ?: $authUser->email) : 'Financier';
 
         $rawIncoming = isset($validated['receipt']) ? trim((string) $validated['receipt']) : '';
+        if ($rawIncoming !== '' && MediaController::isMediaUrl($rawIncoming)) {
+            $rawIncoming = MediaController::resolveMediaUrlToDataUri($rawIncoming)
+                ?: (is_string($otherPaymentOrder->receipt) ? $otherPaymentOrder->receipt : '');
+        }
         if ($rawIncoming !== '' && self::normalizeImageReceipt($rawIncoming) === null) {
             return response()->json([
                 'message' => 'Допускаются только изображения чеков (JPG, PNG, WebP).',
@@ -416,31 +450,7 @@ class OtherPaymentOrderController extends Controller
 
     public function formatReportItem(Report $createdReport): array
     {
-        return [
-            'id' => (string) $createdReport->id,
-            'formattedId' => $createdReport->formatted_id,
-            'date' => $createdReport->date ? \Carbon\Carbon::parse($createdReport->date)->format('Y-m-d') : now()->format('Y-m-d'),
-            'projectId' => $createdReport->project_id ? (string) $createdReport->project_id : null,
-            'projectName' => $createdReport->project?->name ?? '',
-            'destination' => $createdReport->destination,
-            'channelBlogger' => $createdReport->channel_blogger,
-            'bloggerPageLink' => $createdReport->blogger_page_link,
-            'platform' => $createdReport->platform,
-            'slotsCount' => $createdReport->slots_count,
-            'paidSlotsCount' => $createdReport->paid_slots_count,
-            'pricePerSlot' => (float) $createdReport->price_per_slot,
-            'paidAmount' => (float) $createdReport->paid_amount,
-            'commission' => (float) ($createdReport->commission ?? 0),
-            'totalAmount' => (float) $createdReport->total_amount,
-            'comments' => $createdReport->comments ?? '',
-            'slotsConfig' => $createdReport->slots_config ?? [],
-            'paymentType' => $createdReport->payment_type,
-            'receipt' => $createdReport->receipt,
-            'receipts' => $createdReport->receipts,
-            'telegramMessageUrl' => $createdReport->telegram_message_url ?? null,
-            'telegramDuplicateMessageUrl' => $createdReport->telegram_duplicate_message_url ?? null,
-            'createdBy' => $createdReport->created_by,
-        ];
+        return app(ReportController::class)->formatReport($createdReport);
     }
 
     public function destroy(OtherPaymentOrder $otherPaymentOrder)
@@ -457,6 +467,11 @@ class OtherPaymentOrderController extends Controller
 
     public function formatItem(OtherPaymentOrder $order): array
     {
+        $rawReceipt = $order->receipt;
+        $receiptValue = ($rawReceipt === MediaController::DATA_URI_PLACEHOLDER || MediaController::isDataUri($rawReceipt))
+            ? MediaController::signedUrl('api.media.other-order-receipt', ['order' => $order->id])
+            : $rawReceipt;
+
         return [
             'id' => (string) $order->id,
             'formattedId' => '#OP-' . $order->id,
@@ -472,8 +487,8 @@ class OtherPaymentOrderController extends Controller
             'desiredDate' => $order->desired_date ? $order->desired_date->format('Y-m-d') : null,
             'priority' => $order->priority ?? 'normal',
             'comments' => $order->comments,
-            'receipt' => $order->receipt,
-            'hasReceipt' => !empty($order->receipt),
+            'receipt' => $receiptValue,
+            'hasReceipt' => !empty($rawReceipt),
             'status' => $order->status ?? 'pending',
             'createdBy' => $order->created_by,
             'paidBy' => $order->paid_by,

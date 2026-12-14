@@ -13,12 +13,79 @@ use Illuminate\Support\Str;
 
 class ReportController extends Controller
 {
-    public function index(?Request $request = null)
+    public function formatReport(Report $report, ?\App\Models\Project $project = null): array
+    {
+        $resolvedProject = $project ?? ($report->relationLoaded('project') ? $report->project : ($report->project_id ? $report->project : null));
+        $prefix = !empty($resolvedProject?->prefix) ? strtoupper(trim((string) $resolvedProject->prefix)) : null;
+        $formattedId = $prefix ? "#{$prefix}-{$report->id}" : "#{$report->id}";
+
+        $receiptUrls = [];
+        foreach (array_values($report->receipts) as $idx => $item) {
+            if (!is_string($item) || $item === '') {
+                continue;
+            }
+            if (MediaController::isDataUri($item)) {
+                $receiptUrls[] = MediaController::signedUrl('api.media.report-receipt', [
+                    'report' => $report->id,
+                    'index' => $idx,
+                ]);
+            } else {
+                $receiptUrls[] = $item;
+            }
+        }
+
+        $receiptSummary = null;
+        if (count($receiptUrls) === 1) {
+            $receiptSummary = $receiptUrls[0];
+        } elseif (count($receiptUrls) > 1) {
+            $receiptSummary = json_encode($receiptUrls);
+        }
+
+        $slotsConfig = is_array($report->slots_config) ? $report->slots_config : [];
+        foreach ($slotsConfig as $idx => $slotItem) {
+            if (is_array($slotItem) && isset($slotItem['publishedUrl']) && MediaController::isDataUri($slotItem['publishedUrl'])) {
+                $slotNum = isset($slotItem['slot']) ? (int) $slotItem['slot'] : ($idx + 1);
+                $slotsConfig[$idx]['publishedUrl'] = MediaController::signedUrl('api.media.report-slot', [
+                    'report' => $report->id,
+                    'slot' => $slotNum,
+                ]);
+            }
+        }
+
+        return [
+            'id' => (string) $report->id,
+            'formattedId' => $formattedId,
+            'date' => $report->date ? \Carbon\Carbon::parse($report->date)->format('Y-m-d') : '',
+            'projectId' => $report->project_id ? (string) $report->project_id : null,
+            'projectName' => $resolvedProject?->name ?? '',
+            'destination' => $report->destination,
+            'channelBlogger' => $report->channel_blogger,
+            'bloggerPageLink' => $report->blogger_page_link,
+            'platform' => $report->platform,
+            'slotsCount' => $report->slots_count,
+            'paidSlotsCount' => $report->paid_slots_count,
+            'pricePerSlot' => (float) $report->price_per_slot,
+            'paidAmount' => (float) $report->paid_amount,
+            'commission' => (float) ($report->commission ?? 0),
+            'totalAmount' => (float) $report->total_amount,
+            'comments' => $report->comments ?? '',
+            'slotsConfig' => $slotsConfig,
+            'paymentType' => $report->payment_type,
+            'receipt' => $receiptSummary,
+            'receipts' => $receiptUrls,
+            'telegramMessageUrl' => $report->telegram_message_url ?? null,
+            'telegramDuplicateMessageUrl' => $report->telegram_duplicate_message_url ?? null,
+            'createdBy' => $report->created_by,
+        ];
+    }
+
+    public function getItemsArray(?Request $request = null, $preloadedProjects = null): array
     {
         $request = $request ?? request();
         $scopedProjectIds = SubdomainService::getScopedProjectIds($request);
+        $projectsById = ($preloadedProjects ?? \App\Models\Project::all())->keyBy('id');
 
-        $query = Report::with('project')->latest('date');
+        $query = Report::query()->latest('date')->orderByDesc('id');
 
         if ($scopedProjectIds !== null) {
             $query->where(function ($q) use ($scopedProjectIds, $request) {
@@ -30,33 +97,20 @@ class ReportController extends Controller
             });
         }
 
-        return response()->json($query->get()->map(function ($report) {
-            return [
-                'id' => (string) $report->id,
-                'formattedId' => $report->formatted_id,
-                'date' => $report->date ? \Carbon\Carbon::parse($report->date)->format('Y-m-d') : '',
-                'projectId' => $report->project_id ? (string) $report->project_id : null,
-                'projectName' => $report->project?->name ?? '',
-                'destination' => $report->destination,
-                'channelBlogger' => $report->channel_blogger,
-                'bloggerPageLink' => $report->blogger_page_link,
-                'platform' => $report->platform,
-                'slotsCount' => $report->slots_count,
-                'paidSlotsCount' => $report->paid_slots_count,
-                'pricePerSlot' => (float) $report->price_per_slot,
-                'paidAmount' => (float) $report->paid_amount,
-                'commission' => (float) ($report->commission ?? 0),
-                'totalAmount' => (float) $report->total_amount,
-                'comments' => $report->comments ?? '',
-                'slotsConfig' => $report->slots_config ?? [],
-                'paymentType' => $report->payment_type,
-                'receipt' => $report->receipt,
-                'receipts' => $report->receipts,
-                'telegramMessageUrl' => $report->telegram_message_url ?? null,
-                'telegramDuplicateMessageUrl' => $report->telegram_duplicate_message_url ?? null,
-                'createdBy' => $report->created_by,
-            ];
-        }));
+        $items = [];
+        $query->chunk(50, function ($chunk) use (&$items, $projectsById): void {
+            foreach ($chunk as $report) {
+                $project = $report->project_id ? $projectsById->get($report->project_id) : null;
+                $items[] = $this->formatReport($report, $project);
+            }
+        });
+
+        return $items;
+    }
+
+    public function index(?Request $request = null)
+    {
+        return response()->json($this->getItemsArray($request));
     }
 
     public function store(Request $request)
@@ -122,8 +176,19 @@ class ReportController extends Controller
                 }
             }
 
-            // Strictly keep only photo/image files (disallow PDFs or other non-image document formats)
-            $receipts = array_values(array_filter($receipts, function ($r) {
+            // Resolve any signed /api/media/ URLs back to their stored data URIs, and strictly keep only photo/image files
+            $receipts = array_values(array_filter(array_map(function ($r) {
+                if (!is_string($r) || empty($r)) {
+                    return null;
+                }
+                if (MediaController::isMediaUrl($r)) {
+                    $resolved = MediaController::resolveMediaUrlToDataUri($r);
+                    if ($resolved !== null) {
+                        return $resolved;
+                    }
+                }
+                return $r;
+            }, $receipts), function ($r) {
                 if (!is_string($r) || empty($r))
                     return false;
                 if (str_starts_with($r, 'data:')) {
@@ -540,31 +605,9 @@ class ReportController extends Controller
                 'total_amount' => $report->total_amount,
             ]);
 
-            return response()->json([
-                'id' => (string) $report->id,
-                'formattedId' => $report->formatted_id,
-                'date' => $report->date ? \Carbon\Carbon::parse($report->date)->format('Y-m-d') : '',
-                'projectId' => $report->project_id ? (string) $report->project_id : null,
-                'projectName' => $report->project?->name ?? '',
-                'destination' => $report->destination,
-                'channelBlogger' => $report->channel_blogger,
-                'platform' => $report->platform,
-                'slotsCount' => $report->slots_count,
-                'paidSlotsCount' => $report->paid_slots_count,
-                'pricePerSlot' => (float) $report->price_per_slot,
-                'paidAmount' => (float) $report->paid_amount,
-                'commission' => (float) ($report->commission ?? 0),
-                'totalAmount' => (float) $report->total_amount,
-                'comments' => $report->comments ?? '',
-                'slotsConfig' => $report->slots_config ?? [],
-                'paymentType' => $report->payment_type,
-                'receipt' => $report->receipt,
-                'receipts' => $report->receipts,
-                'telegramMessageUrl' => $report->telegram_message_url ?? null,
-                'telegramDuplicateMessageUrl' => $report->telegram_duplicate_message_url ?? null,
-                'bloggerCabinetToken' => $cabinetToken,
-                'createdBy' => $report->created_by,
-            ], 201);
+            $payload = $this->formatReport($report);
+            $payload['bloggerCabinetToken'] = $cabinetToken;
+            return response()->json($payload, 201);
 
         } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json([
@@ -627,13 +670,37 @@ class ReportController extends Controller
                 $updateData['paid_slots_count'] = $request->paidSlotsCount;
             if ($request->has('pricePerSlot'))
                 $updateData['price_per_slot'] = $request->pricePerSlot;
-            if ($request->has('slotsConfig'))
-                $updateData['slots_config'] = $request->slotsConfig;
+            if ($request->has('slotsConfig')) {
+                $incomingSlots = is_array($request->slotsConfig) ? $request->slotsConfig : [];
+                $existingSlots = is_array($report->slots_config) ? $report->slots_config : [];
+                foreach ($incomingSlots as $idx => $slotItem) {
+                    if (is_array($slotItem) && isset($slotItem['publishedUrl']) && MediaController::isMediaUrl($slotItem['publishedUrl'])) {
+                        $resolved = MediaController::resolveMediaUrlToDataUri($slotItem['publishedUrl']);
+                        if ($resolved !== null) {
+                            $incomingSlots[$idx]['publishedUrl'] = $resolved;
+                        } elseif (isset($existingSlots[$idx]['publishedUrl'])) {
+                            $incomingSlots[$idx]['publishedUrl'] = $existingSlots[$idx]['publishedUrl'];
+                        }
+                    }
+                }
+                $updateData['slots_config'] = $incomingSlots;
+            }
             if ($request->has('paymentType'))
                 $updateData['payment_type'] = $request->paymentType;
 
             if ($request->has('receipts') && is_array($request->input('receipts'))) {
-                $cleanReceipts = array_values(array_filter($request->input('receipts'), function ($r) {
+                $cleanReceipts = array_values(array_filter(array_map(function ($r) {
+                    if (empty($r) || !is_string($r)) {
+                        return null;
+                    }
+                    if (MediaController::isMediaUrl($r)) {
+                        $resolved = MediaController::resolveMediaUrlToDataUri($r);
+                        if ($resolved !== null) {
+                            return $resolved;
+                        }
+                    }
+                    return $r;
+                }, $request->input('receipts')), function ($r) {
                     if (empty($r) || !is_string($r))
                         return false;
                     if (str_starts_with($r, 'data:')) {
@@ -650,6 +717,9 @@ class ReportController extends Controller
                 }
             } elseif ($request->has('receipt')) {
                 $raw = $request->input('receipt');
+                if (is_string($raw) && MediaController::isMediaUrl($raw)) {
+                    $raw = MediaController::resolveMediaUrlToDataUri($raw) ?? $raw;
+                }
                 if (is_string($raw) && (str_starts_with(strtolower($raw), 'data:image/') || (!str_starts_with($raw, 'data:') && !preg_match('/\.pdf(\?.*)?$/i', $raw)))) {
                     $updateData['receipt'] = $raw;
                 } else {
@@ -761,31 +831,7 @@ class ReportController extends Controller
                 'paid_amount' => $report->paid_amount,
             ]);
 
-            return response()->json([
-                'id' => (string) $report->id,
-                'formattedId' => $report->formatted_id,
-                'date' => $report->date ? \Carbon\Carbon::parse($report->date)->format('Y-m-d') : '',
-                'projectId' => $report->project_id ? (string) $report->project_id : null,
-                'projectName' => $report->project?->name ?? '',
-                'destination' => $report->destination,
-                'channelBlogger' => $report->channel_blogger,
-                'bloggerPageLink' => $report->blogger_page_link,
-                'platform' => $report->platform,
-                'slotsCount' => $report->slots_count,
-                'paidSlotsCount' => $report->paid_slots_count,
-                'pricePerSlot' => (float) $report->price_per_slot,
-                'paidAmount' => (float) $report->paid_amount,
-                'commission' => (float) ($report->commission ?? 0),
-                'totalAmount' => (float) $report->total_amount,
-                'comments' => $report->comments ?? '',
-                'slotsConfig' => $report->slots_config ?? [],
-                'paymentType' => $report->payment_type,
-                'receipt' => $report->receipt,
-                'receipts' => $report->receipts,
-                'telegramMessageUrl' => $report->telegram_message_url ?? null,
-                'telegramDuplicateMessageUrl' => $report->telegram_duplicate_message_url ?? null,
-                'createdBy' => $report->created_by,
-            ]);
+            return response()->json($this->formatReport($report));
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::error('Report update error: ' . $e->getMessage());
             return response()->json(['message' => $e->getMessage()], 500);

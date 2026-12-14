@@ -15,11 +15,6 @@ class UserController extends Controller
         protected AuthService $authService
     ) {}
 
-    public function login(Request $request)
-    {
-        return app(AuthController::class)->login($request);
-    }
-
     public function getItemsArray(): array
     {
         return User::all()

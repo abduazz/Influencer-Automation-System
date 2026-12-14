@@ -192,7 +192,7 @@ class TelegramChatController extends Controller
 
             $prefix = $mediaType === 'voice' ? 'voice_' : 'chat_';
             $filename = uniqid($prefix) . '_' . time() . '.' . ($ext ?: 'bin');
-            $uploaded->storeAs('public/chat_media', $filename);
+            $uploaded->storeAs('chat_media', $filename, 'public');
 
             $mediaUrl = '/storage/chat_media/' . $filename;
             $absolutePath = storage_path('app/public/chat_media/' . $filename);
@@ -271,7 +271,8 @@ class TelegramChatController extends Controller
         if ($request->has('telegramChatId') || array_key_exists('telegramChatId', $request->all())) {
             $updates['telegram_chat_id'] = $request->input('telegramChatId') ?: null;
         }
-        if ($request->has('telegramUsername') || array_key_exists('telegramUsername', $request->all())) {
+        $usernameWasProvided = $request->has('telegramUsername') || array_key_exists('telegramUsername', $request->all());
+        if ($usernameWasProvided) {
             $rawUser = trim($request->input('telegramUsername') ?? '');
             $parts = preg_split('/[,;\n]+/', $rawUser);
             $cleanedParts = [];
@@ -288,21 +289,21 @@ class TelegramChatController extends Controller
             }
             $cleanUser = implode(', ', $cleanedParts);
             $updates['telegram_username'] = $cleanUser ?: null;
-        }
 
-        $oldTg = $integration->telegram_username ? strtolower(trim(preg_replace('/[@\s]+/', '', $integration->telegram_username))) : '';
-        $newTg = !empty($updates['telegram_username']) ? strtolower(trim(preg_replace('/[@\s]+/', '', $updates['telegram_username']))) : '';
+            $oldTg = $integration->telegram_username ? strtolower(trim(preg_replace('/[@\s]+/', '', $integration->telegram_username))) : '';
+            $newTg = !empty($updates['telegram_username']) ? strtolower(trim(preg_replace('/[@\s]+/', '', $updates['telegram_username']))) : '';
 
-        // If unlinked (cleared) or contact changed to another handle
-        if ($newTg === '') {
-            $updates['telegram_chat_id'] = null;
-            $updates['telegram_username'] = null;
-            ChatMessage::where('integration_id', $integration->id)->delete();
-            Cache::forget('tg_history_sync_' . $integration->id);
-        } elseif ($oldTg !== '' && $oldTg !== $newTg) {
-            $updates['telegram_chat_id'] = null;
-            ChatMessage::where('integration_id', $integration->id)->delete();
-            Cache::forget('tg_history_sync_' . $integration->id);
+            // If unlinked (cleared) or contact changed to another handle
+            if ($newTg === '') {
+                $updates['telegram_chat_id'] = null;
+                $updates['telegram_username'] = null;
+                ChatMessage::where('integration_id', $integration->id)->delete();
+                Cache::forget('tg_history_sync_' . $integration->id);
+            } elseif ($oldTg !== '' && $oldTg !== $newTg) {
+                $updates['telegram_chat_id'] = null;
+                ChatMessage::where('integration_id', $integration->id)->delete();
+                Cache::forget('tg_history_sync_' . $integration->id);
+            }
         }
 
         $integration->update($updates);
@@ -319,25 +320,8 @@ class TelegramChatController extends Controller
      */
     private function checkSuperAdmin(Request $request): bool
     {
-        $user = auth()->user();
-
-        if (!$user) {
-            $email = $request->header('X-User-Email') ?: $request->input('userEmail');
-            if ($email) {
-                $user = \App\Models\User::where('email', strtolower($email))->first();
-            }
-        }
-
-        if ($user && $user->role === UserRole::SuperAdmin) {
-            return true;
-        }
-
-        $headerRole = $request->header('X-User-Role') ?: $request->input('userRole');
-        if ($headerRole === 'super_admin') {
-            return true;
-        }
-
-        return false;
+        $user = app(\App\Services\AuthService::class)->resolveUserFromRequest($request);
+        return $user instanceof User && $user->isSuperAdmin();
     }
 
     /**
@@ -360,7 +344,10 @@ class TelegramChatController extends Controller
         $newText = trim($request->input('text'));
 
         // If message has telegram_message_id and was outgoing, edit in Telegram MTProto
-        $target = $integration->telegram_username ?: $integration->telegram_chat_id;
+        $firstHandle = !empty($integration->telegram_username)
+            ? trim((string) (preg_split('/[,;\n]+/', (string) $integration->telegram_username)[0] ?? ''))
+            : '';
+        $target = $integration->telegram_chat_id ?: $firstHandle;
         if ($target && $chatMessage->telegram_message_id && $chatMessage->sender_type === 'manager') {
             try {
                 $gatewayUrl = app(TelegramGatewayController::class)->getGatewayUrl();
@@ -416,7 +403,10 @@ class TelegramChatController extends Controller
         $revoke = $request->boolean('revoke', false);
 
         // Delete in Telegram MTProto if message has telegram_message_id
-        $target = $integration->telegram_username ?: $integration->telegram_chat_id;
+        $firstHandle = !empty($integration->telegram_username)
+            ? trim((string) (preg_split('/[,;\n]+/', (string) $integration->telegram_username)[0] ?? ''))
+            : '';
+        $target = $integration->telegram_chat_id ?: $firstHandle;
         if ($target && $chatMessage->telegram_message_id) {
             try {
                 $gatewayUrl = app(TelegramGatewayController::class)->getGatewayUrl();
@@ -1100,6 +1090,14 @@ class TelegramChatController extends Controller
                 'amount' => $cachedAmt > 0 ? $cachedAmt : null,
                 'lang' => 'ru',
             ]);
+            if (!empty($result['alreadyPaid'])) {
+                TelegramService::answerCallbackQuery($callbackId, "Интеграция #INT-{$integration->id} уже была оплачена.");
+                if ($chatId && $messageId) {
+                    TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
+                }
+                TelegramService::clearTargetNotificationKeyboards('integration', (int) $integration->id);
+                return;
+            }
             Cache::forget("tg_int_receipt:{$integration->id}");
             Cache::forget("tg_int_amount:{$integration->id}");
             Cache::forget("tg_int_commission:{$integration->id}");
@@ -1205,6 +1203,18 @@ class TelegramChatController extends Controller
                 if ($chatId && $messageId) {
                     TelegramService::clearMessageInlineKeyboard($chatId, $messageId);
                 }
+                return;
+            }
+
+            $linkedOrder = OtherPaymentOrder::where('one_time_payment_id', $payment->id)
+                ->where('status', 'paid')
+                ->first();
+            if (!$linkedOrder) {
+                TelegramService::answerCallbackQuery(
+                    $callbackId,
+                    "Чтобы платёж #OTP-{$payment->id} попал в отчёты, укажите сумму и прикрепите чек в Кабинете финансиста на Tezi.uz.",
+                    true
+                );
                 return;
             }
 

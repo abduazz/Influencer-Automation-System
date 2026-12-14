@@ -82,22 +82,9 @@ class AuthController extends Controller
      */
     public function migrateLegacy(Request $request): JsonResponse
     {
-        if (!$this->authService->isLegacyMigrationEnabled()) {
-            return response()->json(['message' => 'Legacy migration disabled.'], 403);
-        }
-
-        $request->validate([
-            'email' => 'required|string|max:255',
-        ]);
-
-        $email = strtolower(trim(urldecode((string) $request->input('email'))));
-        $user = User::whereRaw('LOWER(email) = ?', [$email])->first();
-
-        if (!$user) {
-            return response()->json(['message' => 'User not found.'], 404);
-        }
-
-        return $this->issueSessionResponse($user, $request, 'legacy_migrated');
+        return response()->json([
+            'message' => 'Устаревший вход без подтверждения отключён. Войдите через код в Telegram.',
+        ], 403);
     }
 
     /**

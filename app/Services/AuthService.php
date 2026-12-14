@@ -102,47 +102,12 @@ class AuthService
             // Stateless requests without session middleware ignore web guard lookup
         }
 
-        // Seamless legacy transition: keep already-logged-in users signed in on deploy
-        if ($this->isLegacyMigrationEnabled()) {
-            $legacyUser = $this->resolveLegacyUserFromRequest($request);
-            if ($legacyUser instanceof User) {
-                $request->attributes->set('tezi_needs_legacy_upgrade', true);
-                Auth::setUser($legacyUser);
-                $request->setUserResolver(fn () => $legacyUser);
-                return $legacyUser;
-            }
-        }
-
         return null;
     }
 
     public function isLegacyMigrationEnabled(): bool
     {
-        $val = env('LEGACY_SESSION_MIGRATION', true);
-        return filter_var($val, FILTER_VALIDATE_BOOLEAN);
-    }
-
-    protected function resolveLegacyUserFromRequest(Request $request): ?User
-    {
-        $sessionEmail = null;
-        try {
-            if ($request->hasSession() && $request->session()->has('user_email')) {
-                $sessionEmail = strtolower(trim((string) $request->session()->get('user_email')));
-            }
-        } catch (\Throwable $e) {
-        }
-
-        $rawCookie = $request->cookie('ff_user_email') ?? ($_COOKIE['ff_user_email'] ?? null);
-        $cookieEmail = is_string($rawCookie) && trim($rawCookie) !== ''
-            ? strtolower(trim(urldecode($rawCookie)))
-            : null;
-
-        $email = $sessionEmail ?: $cookieEmail;
-        if (empty($email)) {
-            return null;
-        }
-
-        return User::whereRaw('LOWER(email) = ?', [$email])->first();
+        return false;
     }
 
     /**
@@ -177,6 +142,18 @@ class AuthService
             UserSession::where('user_id', $user->id)->delete();
         } elseif (!empty($plainToken)) {
             UserSession::where('token_hash', hash('sha256', $plainToken))->delete();
+        }
+
+        try {
+            if (Auth::guard('web')->check()) {
+                Auth::guard('web')->logout();
+            }
+            if ($request->hasSession()) {
+                $request->session()->invalidate();
+                $request->session()->regenerateToken();
+            }
+        } catch (\Throwable $e) {
+            // Stateless API requests may not have a Laravel web session attached
         }
 
         return $this->makeClearCookies($request);

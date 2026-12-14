@@ -130,7 +130,7 @@ class IntegrationController extends Controller
             'paidSlotsCount' => $integration->paid_slots_count,
             'paidAmount' => (float) $integration->paid_amount,
             'totalAmount' => (float) $integration->total_amount,
-            'currency' => $integration->currency ?: 'UZS',
+            'currency' => 'UZS',
             'endDate' => $integration->end_date ? $integration->end_date->format('Y-m-d') : '',
             'status' => $integration->status,
             'kanbanStage' => $integration->kanban_stage,
@@ -191,7 +191,7 @@ class IntegrationController extends Controller
             'pricePerSlot' => 'required|numeric|min:0',
             'slotsCount' => 'required|integer|min:1',
             'paidSlotsCount' => 'nullable|integer|min:0',
-            'currency' => 'nullable|string|in:UZS,USD,RUB,TJS,KGS,KZT',
+            'currency' => 'nullable|string|in:UZS',
             'endDate' => 'nullable|date',
             'status' => 'nullable|in:active,completed,paused',
             'kanbanStage' => 'nullable|string',
@@ -245,7 +245,15 @@ class IntegrationController extends Controller
 
         $pricePerSlot = (float) ($request->pricePerSlot ?? 0);
         $slotsCount = (int) ($request->slotsCount ?? 1);
-        $paidSlotsCount = $request->has('paidSlotsCount') && $request->paidSlotsCount !== null ? (int) $request->paidSlotsCount : $slotsCount;
+        $targetStage = $request->input('kanbanStage') ?: 'wishlist';
+        $prePaymentStages = array_values(array_unique(array_merge(
+            ['backlog', 'wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'],
+            KanbanColumn::getPaymentReadyStageIds()
+        )));
+        $defaultPaidSlots = in_array($targetStage, $prePaymentStages, true) ? 0 : $slotsCount;
+        $paidSlotsCount = $request->has('paidSlotsCount') && $request->paidSlotsCount !== null
+            ? (int) $request->paidSlotsCount
+            : $defaultPaidSlots;
 
         $totalAmount = $request->input('totalAmount', $request->input('total_amount'));
         if ($totalAmount === null || $totalAmount === '') {
@@ -278,7 +286,7 @@ class IntegrationController extends Controller
             'paid_slots_count' => $paidSlotsCount,
             'total_amount' => $totalAmount,
             'paid_amount' => $paidAmount,
-            'currency' => $request->input('currency') ?: 'UZS',
+            'currency' => 'UZS',
             'end_date' => $endDate,
             'status' => $request->status ?? 'active',
             'kanban_stage' => $request->input('kanbanStage') ?: 'wishlist',
@@ -344,7 +352,7 @@ class IntegrationController extends Controller
             'slotsCount' => 'sometimes|required|integer|min:1',
             'paidSlotsCount' => 'nullable|integer|min:0',
             'paidAmount' => 'nullable|numeric|min:0',
-            'currency' => 'nullable|string|in:UZS,USD,RUB,TJS,KGS,KZT',
+            'currency' => 'nullable|string|in:UZS',
             'endDate' => 'nullable|date',
             'status' => 'sometimes|required|in:active,completed,paused',
             'kanbanStage' => 'nullable|string',
@@ -423,7 +431,7 @@ class IntegrationController extends Controller
         if ($request->has('paidAmount'))
             $updateData['paid_amount'] = $request->paidAmount;
         if ($request->has('currency'))
-            $updateData['currency'] = $request->input('currency') ?: 'UZS';
+            $updateData['currency'] = 'UZS';
         if ($request->filled('endDate'))
             $updateData['end_date'] = $request->endDate;
         if ($request->has('status'))
@@ -511,6 +519,7 @@ class IntegrationController extends Controller
         $oldPlatform = $integration->platform;
         $oldProjectId = $integration->project_id;
         $oldBloggerPageLink = $integration->blogger_page_link;
+        $oldPricePerSlot = (float) ($integration->price_per_slot ?? 0);
 
         $cleanOld = strtolower(trim(str_replace(['@', '#'], '', $oldBloggerName ?? '')));
         $cleanNew = strtolower(trim(str_replace(['@', '#'], '', $request->input('bloggerName', $oldBloggerName) ?? '')));
@@ -545,6 +554,9 @@ class IntegrationController extends Controller
                     return strtolower(trim(str_replace(['@', '#'], '', $r->channel_blogger))) === $cleanOld;
                 });
 
+            $priceActuallyChanged = isset($updateData['price_per_slot'])
+                && abs((float) $updateData['price_per_slot'] - $oldPricePerSlot) > 0.001;
+
             foreach ($reportsToUpdate as $rep) {
                 $repUpdate = [];
                 if (isset($updateData['blogger_name']))
@@ -557,11 +569,11 @@ class IntegrationController extends Controller
                     $repUpdate['blogger_page_link'] = $updateData['blogger_page_link'];
                 if (isset($updateData['referral_link']))
                     $repUpdate['destination'] = $updateData['referral_link'];
-                if (isset($updateData['total_amount'])) {
-                    $repUpdate['total_amount'] = $updateData['total_amount'];
-                } elseif (isset($updateData['price_per_slot'])) {
-                    $rawTot = ($rep->slots_count ?: 1) * $updateData['price_per_slot'];
-                    $rawPaid = ($rep->paid_slots_count ?: $rep->slots_count ?: 1) * $updateData['price_per_slot'];
+                if ($priceActuallyChanged && $reportsToUpdate->count() === 1) {
+                    $comm = max(0.0, (float) ($rep->commission ?? 0));
+                    $rawTot = ($rep->slots_count ?: 1) * (float) $updateData['price_per_slot'] + $comm;
+                    $rawPaid = ($rep->paid_slots_count ?: $rep->slots_count ?: 1) * (float) $updateData['price_per_slot'] + $comm;
+                    $repUpdate['price_per_slot'] = (float) $updateData['price_per_slot'];
                     $repUpdate['total_amount'] = (abs($rawTot - round($rawTot)) < 0.05) ? round($rawTot) : round($rawTot, 2);
                     $repUpdate['paid_amount'] = (abs($rawPaid - round($rawPaid)) < 0.05) ? round($rawPaid) : round($rawPaid, 2);
                 }
@@ -927,6 +939,32 @@ class IntegrationController extends Controller
             ], 404);
         }
 
+        $existingReqsArr = is_array($integration->requisites) ? $integration->requisites : [];
+        $existingReqRow = \App\Models\BloggerRequisite::where('integration_id', $integration->id)->first();
+
+        $resolveScan = function (?string $incoming, string $jsonKey, ?string $dbExisting) use ($existingReqsArr): ?string {
+            if ($incoming === null || trim($incoming) === '') {
+                return null;
+            }
+            if (MediaController::isMediaUrl($incoming)) {
+                $resolved = MediaController::resolveMediaUrlToDataUri($incoming);
+                if ($resolved !== null && !MediaController::isMediaUrl($resolved)) {
+                    return $resolved;
+                }
+                if (is_string($dbExisting) && $dbExisting !== '' && !MediaController::isMediaUrl($dbExisting)) {
+                    return $dbExisting;
+                }
+                if (isset($existingReqsArr[$jsonKey]) && is_string($existingReqsArr[$jsonKey]) && !MediaController::isMediaUrl($existingReqsArr[$jsonKey])) {
+                    return $existingReqsArr[$jsonKey];
+                }
+                return null;
+            }
+            return $incoming;
+        };
+
+        $resolvedFrontScan = $resolveScan($request->input('passportFrontScan'), 'passportFrontScan', $existingReqRow?->passport_front_scan);
+        $resolvedBackScan = $resolveScan($request->input('passportBackScan'), 'passportBackScan', $existingReqRow?->passport_back_scan);
+
         $now = now();
         $requisitesRecord = [
             'id' => 'req-' . $integration->id . '-' . time(),
@@ -939,8 +977,8 @@ class IntegrationController extends Controller
             'passportIssueDate' => $request->input('passportIssueDate'),
             'passportIssuedBy' => $request->input('passportIssuedBy'),
             'registrationAddress' => $request->input('registrationAddress'),
-            'passportFrontScan' => $request->input('passportFrontScan'),
-            'passportBackScan' => $request->input('passportBackScan'),
+            'passportFrontScan' => $resolvedFrontScan,
+            'passportBackScan' => $resolvedBackScan,
             'cardNumberOrIban' => $request->input('cardNumberOrIban'),
             'bankName' => $request->input('bankName'),
             'bankInn' => $request->input('bankInn'),
@@ -965,8 +1003,8 @@ class IntegrationController extends Controller
                     'passport_issue_date' => $request->input('passportIssueDate'),
                     'passport_issued_by' => $request->input('passportIssuedBy'),
                     'registration_address' => $request->input('registrationAddress'),
-                    'passport_front_scan' => $request->input('passportFrontScan'),
-                    'passport_back_scan' => $request->input('passportBackScan'),
+                    'passport_front_scan' => $resolvedFrontScan,
+                    'passport_back_scan' => $resolvedBackScan,
                     'card_number_or_iban' => $request->input('cardNumberOrIban'),
                     'bank_name' => $request->input('bankName'),
                     'bank_inn' => $request->input('bankInn'),
@@ -1138,6 +1176,8 @@ class IntegrationController extends Controller
             'scheduledTime' => 'nullable|string|max:20',
             'prManager' => 'nullable|string|max:255',
             'topic' => 'nullable|string|max:1000',
+            'notes' => 'nullable|string|max:2000',
+            'projectId' => 'nullable|exists:projects,id',
             'platform' => 'nullable|string|in:Telegram,Instagram,YouTube,MAX,TikTok',
             'format' => 'nullable|string|max:100',
             'stage' => 'nullable|string|in:planned,review,published',
@@ -1199,6 +1239,13 @@ class IntegrationController extends Controller
                 if ($request->has('topic')) {
                     $val = trim((string) $request->input('topic', ''));
                     $slotObj['topic'] = $val !== '' ? $val : null;
+                }
+                if ($request->has('notes')) {
+                    $val = trim((string) $request->input('notes', ''));
+                    $slotObj['notes'] = $val !== '' ? $val : null;
+                }
+                if ($request->filled('projectId')) {
+                    $slotObj['projectId'] = (string) $request->input('projectId');
                 }
                 if ($request->filled('platform')) {
                     $slotObj['platform'] = $request->input('platform');
@@ -1274,8 +1321,10 @@ class IntegrationController extends Controller
             $subData = $sub ? ($sub->data ?? []) : [];
             $effectiveUrl = !empty($targetSlot['publishedUrl'])
                 ? $targetSlot['publishedUrl']
-                : ($subData[$slotKey] ?? ($integration->blogger_page_link ?: 'https://t.me/tezi_uz'));
-            $subData[$slotKey] = $effectiveUrl;
+                : ($subData[$slotKey] ?? null);
+            if ($effectiveUrl !== null && trim((string) $effectiveUrl) !== '') {
+                $subData[$slotKey] = $effectiveUrl;
+            }
             $subData["{$slotKey}_submitted_at"] = $targetSlot['publishedAt'] ?? ($subData["{$slotKey}_submitted_at"] ?? now()->toISOString());
             if (!empty($targetSlot['scheduledDate'])) {
                 $subData["{$slotKey}_scheduled_date"] = $targetSlot['scheduledDate'];
@@ -1330,13 +1379,7 @@ class IntegrationController extends Controller
         return response()->json([
             'success' => true,
             'integration' => $this->formatIntegration($integration->fresh()),
-            'submission' => $sub ? [
-                'id' => (string) $sub->id,
-                'integrationId' => (string) $sub->integration_id,
-                'submittedAt' => $sub->submitted_at ? $sub->submitted_at->toISOString() : now()->toISOString(),
-                'status' => $sub->status,
-                'data' => $sub->data ?? [],
-            ] : null,
+            'submission' => $sub ? app(BloggerSubmissionController::class)->formatSubmission($sub) : null,
         ]);
     }
 
@@ -1375,7 +1418,7 @@ class IntegrationController extends Controller
 
         if (TelegramService::getIntegrationAmountDue($integration) <= 0) {
             return response()->json([
-                'message' => 'У этой сделки не указана сумма к оплате. Задайте бюджет интеграции перед проведением оплаты.',
+                'message' => 'Эта интеграция уже полностью оплачена либо у неё не указан бюджет.',
             ], 422);
         }
 
@@ -1390,6 +1433,12 @@ class IntegrationController extends Controller
             'amount' => $overrideAmount,
             'lang' => $validated['lang'] ?? 'ru',
         ]);
+
+        if (!empty($result['alreadyPaid'])) {
+            return response()->json([
+                'message' => 'Эта интеграция уже была оплачена ранее.',
+            ], 422);
+        }
 
         Cache::forget("tg_int_receipt:{$integration->id}");
         Cache::forget("tg_int_amount:{$integration->id}");
@@ -1414,79 +1463,140 @@ class IntegrationController extends Controller
         string $actorName,
         array $options = []
     ): array {
-        $integration->loadMissing('project');
+        $txResult = DB::transaction(function () use ($integration, $receipt, $actorName, $options): array {
+            $locked = Integration::whereKey($integration->id)->lockForUpdate()->first();
+            if (!$locked) {
+                throw new \RuntimeException("Integration #{$integration->id} not found.");
+            }
+            $locked->loadMissing('project');
 
-        $total = (float) ($integration->total_amount ?? 0);
-        $slotsCount = max(1, (int) ($integration->slots_count ?? 1));
-        if ($total <= 0) {
-            $total = (float) ($integration->price_per_slot ?? 0) * $slotsCount;
-        }
-        $alreadyPaid = (float) ($integration->paid_amount ?? 0);
-        $paidSlotsBefore = max(0, (int) ($integration->paid_slots_count ?? 0));
+            $total = (float) ($locked->total_amount ?? 0);
+            $slotsCount = max(1, (int) ($locked->slots_count ?? 1));
+            if ($total <= 0) {
+                $total = (float) ($locked->price_per_slot ?? 0) * $slotsCount;
+            }
+            $alreadyPaid = max(0.0, (float) ($locked->paid_amount ?? 0));
+            $paidSlotsBefore = max(0, (int) ($locked->paid_slots_count ?? 0));
+            $amountDue = max(0.0, round($total - $alreadyPaid, 2));
 
-        $isRemaining = ($alreadyPaid > 0 && $total > $alreadyPaid);
-        $paymentType = $isRemaining ? 'remaining' : 'full';
-        $amountDue = $isRemaining ? max(0, $total - $alreadyPaid) : $total;
-        $finalPayAmount = (array_key_exists('amount', $options) && $options['amount'] !== null && (float) $options['amount'] > 0)
-            ? round((float) $options['amount'], 2)
-            : $amountDue;
-        $paySlotsNow = $isRemaining ? max(1, $slotsCount - $paidSlotsBefore) : $slotsCount;
-        $pricePerSlot = (float) ($integration->price_per_slot ?: ($slotsCount > 0 ? round($total / $slotsCount, 2) : $amountDue));
-
-        $reqs = is_array($integration->requisites) ? $integration->requisites : [];
-        if (empty($reqs)) {
-            $reqModel = \App\Models\BloggerRequisite::where('integration_id', $integration->id)->first();
-            if ($reqModel) {
-                $reqs = [
-                    'recipientName' => $reqModel->recipient_name ?: $reqModel->full_name,
-                    'fullName' => $reqModel->full_name,
-                    'cardNumberOrIban' => $reqModel->card_number_or_iban,
+            if ($amountDue <= 0.0) {
+                return [
+                    'alreadyPaid' => true,
+                    'integration' => $locked,
+                    'report' => null,
+                    'amountDue' => 0.0,
                 ];
             }
+
+            $finalPayAmount = (array_key_exists('amount', $options) && $options['amount'] !== null && (float) $options['amount'] > 0)
+                ? round((float) $options['amount'], 2)
+                : $amountDue;
+
+            $isRemaining = ($alreadyPaid > 0 && $total > $alreadyPaid);
+            $isPartialPrepaid = (!$isRemaining && $finalPayAmount < ($total - 0.01));
+            $pricePerSlot = (float) ($locked->price_per_slot ?: ($slotsCount > 0 ? round($total / $slotsCount, 2) : $amountDue));
+
+            $commission = 0.0;
+            if ($finalPayAmount > $amountDue + 0.01) {
+                $commission = round($finalPayAmount - $amountDue, 2);
+            }
+
+            if ($isRemaining) {
+                $paymentType = 'remaining';
+                $reportSlotsCount = 0;
+                $remainingSlots = max(1, $slotsCount - $paidSlotsBefore);
+                $netNow = max(0.0, $finalPayAmount - $commission);
+                $paySlotsNow = ($pricePerSlot > 0 && $netNow < ($amountDue - 0.01))
+                    ? max(1, min($remainingSlots, (int) round($netNow / $pricePerSlot)))
+                    : $remainingSlots;
+                $reportTotalAmount = $finalPayAmount;
+            } elseif ($isPartialPrepaid) {
+                $paymentType = 'prepaid';
+                $reportSlotsCount = $slotsCount;
+                if ($slotsCount > 1 && $pricePerSlot > 0) {
+                    $paySlotsNow = max(1, min($slotsCount - 1, (int) round($finalPayAmount / $pricePerSlot)));
+                } else {
+                    $paySlotsNow = 0;
+                }
+                $reportTotalAmount = $total;
+            } else {
+                $paymentType = 'full';
+                $reportSlotsCount = $slotsCount;
+                $paySlotsNow = $slotsCount;
+                $reportTotalAmount = round($total + $commission, 2);
+            }
+
+            $reqs = is_array($locked->requisites) ? $locked->requisites : [];
+            if (empty($reqs)) {
+                $reqModel = \App\Models\BloggerRequisite::where('integration_id', $locked->id)->first();
+                if ($reqModel) {
+                    $reqs = [
+                        'recipientName' => $reqModel->recipient_name ?: $reqModel->full_name,
+                        'fullName' => $reqModel->full_name,
+                        'cardNumberOrIban' => $reqModel->card_number_or_iban,
+                    ];
+                }
+            }
+            $recipient = trim((string) ($reqs['recipientName'] ?? $reqs['fullName'] ?? $locked->blogger_name ?? ''));
+            $card = trim((string) ($reqs['cardNumberOrIban'] ?? ''));
+            $extraComment = !empty($options['comments']) ? trim((string) $options['comments']) : '';
+
+            $commentParts = array_filter([
+                $recipient !== '' ? "Кому: {$recipient}" : null,
+                $card !== '' ? "Карта/счёт: {$card}" : null,
+                $commission > 0 ? ('Комиссия банка: ' . number_format($commission, 0, '.', ' ') . ' UZS') : null,
+                $extraComment !== '' ? $extraComment : null,
+            ]);
+
+            $report = Report::create([
+                'payment_type' => $paymentType,
+                'date' => !empty($options['date']) ? $options['date'] : now()->format('Y-m-d'),
+                'project_id' => $locked->project_id,
+                'destination' => $locked->referral_link ?: null,
+                'channel_blogger' => $locked->blogger_name,
+                'blogger_page_link' => $locked->blogger_page_link,
+                'platform' => $locked->platform,
+                'slots_count' => $reportSlotsCount,
+                'paid_slots_count' => $paySlotsNow,
+                'price_per_slot' => $pricePerSlot,
+                'total_amount' => $reportTotalAmount,
+                'paid_amount' => $finalPayAmount,
+                'commission' => $commission,
+                'comments' => implode(' | ', $commentParts),
+                'slots_config' => $locked->slots_config,
+                'receipt' => $receipt,
+                'created_by' => $actorName,
+            ]);
+            $report->load('project');
+
+            $locked->syncWithReports();
+            $locked->refresh();
+            $prePaymentStages = array_values(array_unique(array_merge(
+                ['wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'],
+                KanbanColumn::getPaymentReadyStageIds()
+            )));
+            if (empty($locked->kanban_stage) || in_array($locked->kanban_stage, $prePaymentStages, true)) {
+                $locked->kanban_stage = 'paid_in_progress';
+            }
+            $locked->status = 'active';
+            $locked->saveQuietly();
+            $locked->load('project');
+
+            return [
+                'alreadyPaid' => false,
+                'integration' => $locked,
+                'report' => $report,
+                'amountDue' => $finalPayAmount,
+            ];
+        });
+
+        if (!empty($txResult['alreadyPaid'])) {
+            return $txResult;
         }
-        $recipient = trim((string) ($reqs['recipientName'] ?? $reqs['fullName'] ?? $integration->blogger_name ?? ''));
-        $card = trim((string) ($reqs['cardNumberOrIban'] ?? ''));
-        $extraComment = !empty($options['comments']) ? trim((string) $options['comments']) : '';
 
-        $commentParts = array_filter([
-            $recipient !== '' ? "Кому: {$recipient}" : null,
-            $card !== '' ? "Карта/счёт: {$card}" : null,
-            $extraComment !== '' ? $extraComment : null,
-        ]);
-
-        $report = Report::create([
-            'payment_type' => $paymentType,
-            'date' => !empty($options['date']) ? $options['date'] : now()->format('Y-m-d'),
-            'project_id' => $integration->project_id,
-            'destination' => $integration->referral_link ?: null,
-            'channel_blogger' => $integration->blogger_name,
-            'blogger_page_link' => $integration->blogger_page_link,
-            'platform' => $integration->platform,
-            'slots_count' => $isRemaining ? 0 : $slotsCount,
-            'paid_slots_count' => $paySlotsNow,
-            'price_per_slot' => $pricePerSlot,
-            'total_amount' => $finalPayAmount,
-            'paid_amount' => $finalPayAmount,
-            'commission' => 0,
-            'comments' => implode(' | ', $commentParts),
-            'slots_config' => $integration->slots_config,
-            'receipt' => $receipt,
-            'created_by' => $actorName,
-        ]);
-        $report->load('project');
-
-        $integration->syncWithReports();
-        $integration->refresh();
-        $prePaymentStages = array_values(array_unique(array_merge(
-            ['wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'],
-            KanbanColumn::getPaymentReadyStageIds()
-        )));
-        if (empty($integration->kanban_stage) || in_array($integration->kanban_stage, $prePaymentStages, true)) {
-            $integration->kanban_stage = 'paid_in_progress';
-        }
-        $integration->status = 'active';
-        $integration->saveQuietly();
-        $integration->load('project');
+        $integration = $txResult['integration'];
+        $report = $txResult['report'];
+        $amountDue = $txResult['amountDue'];
 
         TelegramService::dispatchCompletedReportDelivery($report, $receipt, (string) ($options['lang'] ?? 'ru'), $actorName);
 

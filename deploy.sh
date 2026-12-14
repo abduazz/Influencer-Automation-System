@@ -20,9 +20,8 @@ chmod -R 775 storage bootstrap/cache 2>/dev/null || true
 chmod -R 777 storage/logs 2>/dev/null || true
 chmod 666 storage/logs/*.log 2>/dev/null || true
 
-echo "🗃️ Running database migrations and seeding..."
+echo "🗃️ Running database migrations..."
 php artisan migrate --force
-php artisan db:seed --force
 
 echo "🔄 Syncing integrations from reports..."
 php artisan integrations:sync-reports || echo "⚠️ Integration sync encountered an issue, continuing deployment..."

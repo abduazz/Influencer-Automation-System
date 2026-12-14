@@ -47,56 +47,80 @@ class GoogleSheetsService
             return false;
         }
 
-        if ($report->payment_type !== 'other' && !$report->project_id) {
+        $resolvedProject = $report->project;
+        if ($report->payment_type !== 'other' && !$resolvedProject && !empty($report->slots_config) && is_array($report->slots_config)) {
+            foreach ($report->slots_config as $slotItem) {
+                if (!empty($slotItem['projectId']) && is_numeric($slotItem['projectId'])) {
+                    $resolvedProject = \App\Models\Project::find((int) $slotItem['projectId']);
+                    if ($resolvedProject) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if ($report->payment_type !== 'other' && !$resolvedProject) {
             Log::info("Skipping Google Sheets append: Report ID {$report->id} has no project.");
-            return true;
+            return false;
         }
 
         try {
             $accessToken = self::getAccessToken();
 
             // Determine sheet (tab) name by project name or fallback
-            $sheetName = ($report->payment_type === 'other') ? 'Прочие' : ($report->project?->name ?? 'Без проекта');
+            $sheetName = ($report->payment_type === 'other') ? 'Прочие' : ($resolvedProject?->name ?? 'Без проекта');
 
             // Ensure the sheet/tab exists
             self::ensureSheetExists($accessToken, $spreadsheetId, $sheetName);
 
-            // Find the exact row number and index by checking column A values
+            // Find the exact row number and index by checking unbounded column A values
             $targetInfo = self::getTargetRowAndIndex($accessToken, $spreadsheetId, $sheetName);
-            $targetRow = $targetInfo['row'];
             $index = $targetInfo['index'];
- 
+
             // Row columns: №, Назначение, Канал, Платформа, Сумма, Дата, Комментарии
             $destinationValue = $report->destination;
             if ($report->payment_type !== 'other') {
                 $destinationValue = trim(($report->platform ?? '') . ' блогер интеграция');
             }
 
+            $sanitizeCell = static function (?string $val): string {
+                $str = (string) ($val ?? '');
+                if ($str !== '' && in_array($str[0], ['=', '+', '-', '@'], true)) {
+                    return "'" . $str;
+                }
+                return $str;
+            };
+
+            // Use actual cash paid_amount (falling back to total_amount) so prepaid + remaining never double-counts 1.5x
+            $cashAmount = ((float) ($report->paid_amount ?? 0) > 0)
+                ? (float) $report->paid_amount
+                : (float) ($report->total_amount ?? 0);
+
             $values = [
                 [
                     $index,
-                    $destinationValue,
-                    $report->channel_blogger ?? '—',
-                    $report->platform ?? '—',
-                    (float) ($report->total_amount ?? 0),
+                    $sanitizeCell($destinationValue),
+                    $sanitizeCell($report->channel_blogger ?? '—'),
+                    $sanitizeCell($report->platform ?? '—'),
+                    $cashAmount,
                     $report->date ? $report->date->format('Y-m-d') : '',
-                    $report->comments ?? '',
+                    $sanitizeCell($report->comments ?? ''),
                 ]
             ];
- 
-            // Write directly to the target row (this fills pre-formatted empty rows)
-            $range = urlencode("'{$sheetName}'!A{$targetRow}:G{$targetRow}");
-            $url = "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$range}?valueInputOption=USER_ENTERED";
- 
-            $response = Http::withToken($accessToken)->put($url, [
+
+            // Atomically append row so concurrent requests and >1000 rows never overwrite existing entries
+            $range = urlencode("'{$sheetName}'!A:G");
+            $url = "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS";
+
+            $response = Http::withToken($accessToken)->post($url, [
                 'values' => $values
             ]);
- 
+
             if (!$response->successful()) {
-                throw new \Exception("Google Sheets update API failed: " . $response->body());
+                throw new \Exception("Google Sheets append API failed: " . $response->body());
             }
- 
-            Log::info("Successfully duplicated report ID {$report->id} to Google Sheet tab '{$sheetName}' at row {$targetRow}.");
+
+            Log::info("Successfully appended report ID {$report->id} to Google Sheet tab '{$sheetName}' (index {$index}, amount {$cashAmount}).");
             return true;
         } catch (\Throwable $e) {
             Log::error("Failed to append report to Google Sheets: " . $e->getMessage());
@@ -146,7 +170,7 @@ class GoogleSheetsService
         // Row 2: (empty), Итого, (empty), (empty), =SUM(E3:E1000), (empty), (empty)
         $layoutValues = [
             ['№', 'Назначение ', 'Канал', 'Платформа', 'Сумма', 'Дата', 'Комментарии'],
-            ['', 'Итого', '', '', '=SUM(E3:E1000)', '', '']
+            ['', 'Итого', '', '', '=SUM(E3:E)', '', '']
         ];
 
         $range = urlencode("'{$sheetName}'!A1:G2");
@@ -163,7 +187,7 @@ class GoogleSheetsService
 
     private static function getTargetRowAndIndex($accessToken, $spreadsheetId, $sheetName)
     {
-        $range = urlencode("'{$sheetName}'!A3:A1000");
+        $range = urlencode("'{$sheetName}'!A3:A");
         $url = "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$range}";
 
         $targetRow = 3;

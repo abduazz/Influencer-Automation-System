@@ -33,31 +33,20 @@ class ProjectController extends Controller
     public function getItemsArray(?Request $request = null, $preloadedProjects = null): array
     {
         $request = $request ?? request();
-        $subdomain = SubdomainService::resolve($request);
+        $scopedProjectIds = SubdomainService::getScopedProjectIds($request);
 
         if ($preloadedProjects !== null) {
             $projects = $preloadedProjects;
-            if ($subdomain !== null && $subdomain !== 'timeline') {
-                $projects = $projects->filter(function ($project) use ($subdomain) {
-                    $pSub = (string) ($project->subdomain ?? '1');
-                    if ($subdomain === '1') {
-                        return $pSub === '1' || $pSub === '';
-                    }
-                    return $pSub === $subdomain;
-                });
+            if ($scopedProjectIds !== null) {
+                $allowedSet = array_flip(array_map('intval', $scopedProjectIds));
+                $projects = $projects->filter(fn ($project) => isset($allowedSet[(int) $project->id]));
             }
             return $this->formatProjectsCollection($projects);
         }
 
         $query = Project::query();
-        if ($subdomain !== null && $subdomain !== 'timeline') {
-            if ($subdomain === '1') {
-                $query->where(function ($q) {
-                    $q->where('subdomain', '1')->orWhereNull('subdomain')->orWhere('subdomain', '');
-                });
-            } else {
-                $query->where('subdomain', $subdomain);
-            }
+        if ($scopedProjectIds !== null) {
+            $query->whereIn('id', $scopedProjectIds);
         }
 
         return $this->formatProjectsCollection($query->get());
@@ -125,14 +114,7 @@ class ProjectController extends Controller
 
     public function update(Request $request, Project $project)
     {
-        $user = auth()->user();
-
-        if (!$user) {
-            $email = $request->header('X-User-Email');
-            if ($email) {
-                $user = \App\Models\User::where('email', strtolower($email))->first();
-            }
-        }
+        $user = app(\App\Services\AuthService::class)->resolveUserFromRequest($request);
 
         if (!$user || ($user->role !== \App\Enums\UserRole::SuperAdmin && !in_array('set_limit', $user->allowed_metrics ?? []))) {
             return response()->json([
@@ -197,14 +179,7 @@ class ProjectController extends Controller
 
     public function destroy(Request $request, Project $project)
     {
-        $user = auth()->user();
-
-        if (!$user) {
-            $email = $request->header('X-User-Email');
-            if ($email) {
-                $user = \App\Models\User::where('email', strtolower($email))->first();
-            }
-        }
+        $user = app(\App\Services\AuthService::class)->resolveUserFromRequest($request);
 
         if (!$user || $user->role !== \App\Enums\UserRole::SuperAdmin) {
             return response()->json([

@@ -729,7 +729,8 @@ class ReportController extends Controller
 
             if ($report->payment_type === 'other' || $request->input('paymentType') === 'other') {
                 if ($request->has('amount')) {
-                    $amt = (float) $request->amount;
+                    $existingComm = max(0.0, (float) ($report->commission ?? 0));
+                    $amt = round((float) $request->amount + $existingComm, 2);
                     $updateData['total_amount'] = $amt;
                     $updateData['paid_amount'] = $amt;
                     $updateData['price_per_slot'] = $amt;
@@ -738,12 +739,13 @@ class ReportController extends Controller
                 $slots = $request->input('slotsCount', $report->slots_count) ?? 1;
                 $price = $request->input('pricePerSlot', $report->price_per_slot) ?? 0;
                 $paidSlots = $request->input('paidSlotsCount', $report->paid_slots_count) ?? $slots;
+                $existingComm = max(0.0, (float) ($report->commission ?? 0));
 
                 if ($request->has('totalAmount') && $request->totalAmount !== null && $request->totalAmount !== '') {
                     $raw = (float) $request->totalAmount;
                     $updateData['total_amount'] = (abs($raw - round($raw)) < 0.05) ? round($raw) : round($raw, 2);
                 } elseif ($request->has('pricePerSlot') || $request->has('slotsCount')) {
-                    $raw = $slots * $price;
+                    $raw = ($slots * $price) + $existingComm;
                     $updateData['total_amount'] = (abs($raw - round($raw)) < 0.05) ? round($raw) : round($raw, 2);
                 }
 
@@ -751,7 +753,7 @@ class ReportController extends Controller
                     $raw = (float) $request->paidAmount;
                     $updateData['paid_amount'] = (abs($raw - round($raw)) < 0.05) ? round($raw) : round($raw, 2);
                 } elseif ($request->has('paidSlotsCount') || $request->has('pricePerSlot')) {
-                    $raw = $paidSlots * $price;
+                    $raw = ($paidSlots * $price) + $existingComm;
                     $updateData['paid_amount'] = (abs($raw - round($raw)) < 0.05) ? round($raw) : round($raw, 2);
                 }
             }
@@ -891,7 +893,13 @@ class ReportController extends Controller
                     ->filter(fn ($r) => $r->channel_blogger && Integration::bloggerNamesMatch($r->channel_blogger, $channelBlogger));
 
                 if ($remainingReports->isEmpty()) {
-                    $integration->delete();
+                    // Keep the Kanban card, chat history, requisites, and cabinet token intact;
+                    // revert payment state and return the card to the "Ready for Payment" column.
+                    $integration->paid_amount = 0;
+                    $integration->paid_slots_count = 0;
+                    $integration->kanban_stage = KanbanColumn::getPrimaryPaymentStageId();
+                    $integration->status = 'active';
+                    $integration->saveQuietly();
                 } else {
                     $integration->syncWithReports();
                 }

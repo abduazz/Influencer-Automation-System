@@ -161,7 +161,7 @@ Route::get('/{any}', function (Request $request) {
             $authService = app(\App\Services\AuthService::class);
             $authUser = $authService->resolveUserFromRequest($request);
 
-            $devMasterKey = env('DEVELOPER_MASTER_KEY');
+            $devMasterKey = config('services.developer_master_key');
             $hasDevKey = ($request->header('X-Secret-Key') && $request->header('X-Secret-Key') === config('app.key'))
                 || ($request->query('key') && $request->query('key') === config('app.key'))
                 || ($request->query('secret_key') && $request->query('secret_key') === config('app.key'))

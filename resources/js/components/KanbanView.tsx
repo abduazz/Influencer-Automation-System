@@ -403,7 +403,7 @@ export default function KanbanView({
   const [isQuickMoving, setIsQuickMoving] = useState(false);
   const [editPricePerSlot, setEditPricePerSlot] = useState<number | ''>(0);
   const [editTotalAmount, setEditTotalAmount] = useState<number | ''>(0);
-  const [editCurrency, setEditCurrency] = useState<'UZS' | 'USD' | 'RUB' | 'TJS' | 'KGS' | 'KZT'>('UZS');
+  const [editCurrency, setEditCurrency] = useState<'UZS'>('UZS');
   const [editSlotsCount, setEditSlotsCount] = useState<number | ''>(1);
   const [editPaidAmount, setEditPaidAmount] = useState<number | ''>(0);
   const [editPaidSlotsCount, setEditPaidSlotsCount] = useState<number>(0);
@@ -821,11 +821,7 @@ export default function KanbanView({
     setEditPricePerSlot(initialPrice);
     setEditTotalAmount(initialTotal);
     setEditSlotsCount(initialSlots);
-    const validCurrencies = ['UZS', 'USD', 'RUB', 'TJS', 'KGS', 'KZT'];
-    const cur = (deal.currency && validCurrencies.includes(String(deal.currency).toUpperCase()))
-      ? (String(deal.currency).toUpperCase() as 'UZS' | 'USD' | 'RUB' | 'TJS' | 'KGS' | 'KZT')
-      : 'UZS';
-    setEditCurrency(cur);
+    setEditCurrency('UZS');
     setEditPaidAmount(deal.paidAmount || 0);
     setEditPaidSlotsCount(deal.paidSlotsCount ?? (deal.paidAmount && deal.pricePerSlot ? Math.min(deal.slotsCount, Math.floor(deal.paidAmount / deal.pricePerSlot)) : 0));
     setEditStartDate(deal.startDate || new Date().toISOString().split('T')[0]);
@@ -2780,16 +2776,12 @@ Bu esa storisda otmetka qilish uchun.
                         {t.kanbanCurrencyLabel || 'Валюта'}
                       </label>
                       <select
-                        value={editCurrency}
-                        onChange={(e) => setEditCurrency(e.target.value as any)}
-                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold focus:outline-none focus:ring-2 focus:ring-black cursor-pointer"
+                        value="UZS"
+                        onChange={() => setEditCurrency('UZS')}
+                        disabled
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 cursor-not-allowed"
                       >
                         <option value="UZS">{t.currencyUZS || 'UZS (Сум)'}</option>
-                        <option value="USD">{t.currencyUSD || 'USD ($ Доллар)'}</option>
-                        <option value="RUB">{t.currencyRUB || 'RUB (₽ Рубль)'}</option>
-                        <option value="TJS">{t.currencyTJS || 'TJS (Сомони)'}</option>
-                        <option value="KGS">{t.currencyKGS || 'KGS (Сом)'}</option>
-                        <option value="KZT">{t.currencyKZT || 'KZT (₸ Тенге)'}</option>
                       </select>
                     </div>
 

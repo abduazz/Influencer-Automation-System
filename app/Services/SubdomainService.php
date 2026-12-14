@@ -75,13 +75,28 @@ class SubdomainService
      */
     public static function getScopedProjectIds(?Request $request = null, ?User $user = null): ?array
     {
+        $request = $request ?? request();
+        if ($user === null && $request instanceof Request) {
+            try {
+                $user = app(AuthService::class)->resolveUserFromRequest($request);
+            } catch (\Throwable $e) {
+                $user = null;
+            }
+        }
+
         $subdomain = self::resolve($request);
+        $hasSubdomainFilter = ($subdomain !== null && $subdomain !== 'timeline');
+        $isRestrictedUser = ($user instanceof User && !$user->isSuperAdmin());
+        $hasAllowedProjects = ($isRestrictedUser && !empty($user->allowed_projects) && is_array($user->allowed_projects));
+        $hasAllowedSubdomains = ($isRestrictedUser && !$user->isExecutive() && !empty($user->allowed_subdomains) && is_array($user->allowed_subdomains));
+
+        if (!$hasSubdomainFilter && !$hasAllowedProjects && !$hasAllowedSubdomains) {
+            return null;
+        }
 
         $query = Project::query();
 
-        if ($subdomain !== null && $subdomain !== 'timeline') {
-            // Match projects explicitly assigned to this subdomain
-            // If subdomain is '1', also treat NULL as '1' for backwards compatibility
+        if ($hasSubdomainFilter) {
             if ($subdomain === '1') {
                 $query->where(function ($q) {
                     $q->where('subdomain', '1')->orWhereNull('subdomain')->orWhere('subdomain', '');
@@ -89,21 +104,21 @@ class SubdomainService
             } else {
                 $query->where('subdomain', $subdomain);
             }
-        } elseif ($user && !$user->isSuperAdmin()) {
-            // No subdomain restriction, but user might have allowed_projects
-            if (!empty($user->allowed_projects) && is_array($user->allowed_projects)) {
-                return array_map('intval', $user->allowed_projects);
-            }
-            return null;
-        } else {
-            // No subdomain restriction and super admin or guest
-            return null;
+        }
+
+        if ($hasAllowedSubdomains) {
+            $allowedSubs = array_values(array_map('strval', $user->allowed_subdomains));
+            $query->where(function ($q) use ($allowedSubs) {
+                $q->whereIn('subdomain', $allowedSubs);
+                if (in_array('1', $allowedSubs, true)) {
+                    $q->orWhereNull('subdomain')->orWhere('subdomain', '');
+                }
+            });
         }
 
         $projectIds = $query->pluck('id')->map(fn($id) => (int) $id)->toArray();
 
-        // If user is not superadmin and has allowed_projects, intersect
-        if ($user && !$user->isSuperAdmin() && !empty($user->allowed_projects) && is_array($user->allowed_projects)) {
+        if ($hasAllowedProjects) {
             $userAllowed = array_map('intval', $user->allowed_projects);
             $projectIds = array_values(array_intersect($projectIds, $userAllowed));
         }

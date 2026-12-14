@@ -24,6 +24,10 @@ class Login extends BaseLogin
                     ->required()
                     ->autofocus()
                     ->placeholder('your@email.com'),
+                TextInput::make('password')
+                    ->label('Пароль')
+                    ->password()
+                    ->required(),
             ]);
     }
 
@@ -38,27 +42,18 @@ class Login extends BaseLogin
         }
 
         $data = $this->form->getState();
-        $email = strtolower(trim($data['email']));
-
-        \Illuminate\Support\Facades\Log::info('Login attempt', [
-            'input_email' => $data['email'],
-            'cleaned_email' => $email,
-        ]);
+        $email = strtolower(trim((string) ($data['email'] ?? '')));
+        $password = (string) ($data['password'] ?? '');
 
         $user = User::query()->whereRaw('LOWER(email) = ?', [$email])->first();
 
-        \Illuminate\Support\Facades\Log::info('Login user result', [
-            'found' => $user !== null,
-            'user' => $user ? ['id' => $user->id, 'email' => $user->email] : null,
-        ]);
-
-        if (! $user) {
+        if (! $user || ! $user->isSuperAdmin() || ! \Illuminate\Support\Facades\Hash::check($password, (string) $user->password)) {
             throw ValidationException::withMessages([
-                'data.email' => 'Этот email не имеет доступа. Пожалуйста, обратитесь к супер-администратору для добавления.',
+                'data.email' => 'Неверный email или пароль, либо недостаточно прав для входа в панель администратора.',
             ]);
         }
 
-        Auth::guard(Filament::getAuthGuard())->login($user, true);
+        Auth::guard(Filament::getAuthGuard())->login($user, false);
         session()->regenerate();
 
         return app(LoginResponse::class);

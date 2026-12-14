@@ -17,11 +17,21 @@ class DatabaseBackupController extends Controller
         $this->backupService = $backupService;
     }
 
+    protected function requireSuperAdmin(Request $request): void
+    {
+        $actor = app(\App\Services\AuthService::class)->resolveUserFromRequest($request);
+        if (!$actor || !$actor->isSuperAdmin()) {
+            abort(403, 'Только Супер-администратор может управлять резервными копиями базы данных.');
+        }
+    }
+
     /**
      * Download the database backup directly as a .sqlite file
      */
     public function download(Request $request): BinaryFileResponse|JsonResponse
     {
+        $this->requireSuperAdmin($request);
+
         try {
             $filePath = $this->backupService->createBackup();
             $fileName = basename($filePath);
@@ -57,11 +67,13 @@ class DatabaseBackupController extends Controller
      */
     public function sendToTelegram(Request $request): JsonResponse
     {
+        $this->requireSuperAdmin($request);
+
         $result = $this->backupService->sendToTelegram();
 
         if ($result['success']) {
             \App\Services\ActivityLogger::backup('TELEGRAM_SENT', "Резервная копия базы данных успешно отправлена в Telegram (тема #597)", [
-                'file_name' => $result['file_name'] ?? '',
+                'file_name' => $result['file'] ?? $result['file_name'] ?? '',
             ]);
 
             return response()->json([

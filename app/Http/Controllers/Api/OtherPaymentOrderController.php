@@ -353,74 +353,109 @@ class OtherPaymentOrderController extends Controller
         string $actorName,
         array $options = []
     ): array {
-        $previousStatus = $order->status;
-        $shouldCreateReport = array_key_exists('createExpenseReport', $options)
-            ? (bool) $options['createExpenseReport']
-            : true;
-        $finalAmount = (array_key_exists('amount', $options) && $options['amount'] !== null && (float) $options['amount'] > 0)
-            ? round((float) $options['amount'], 2)
-            : round((float) ($order->amount ?? 0), 2);
-        $createdReport = null;
-
-        if ($shouldCreateReport && !$order->report_id) {
-            $targetProjectId = array_key_exists('projectId', $options)
-                ? $options['projectId']
-                : $order->project_id;
-
-            $extraComment = !empty($options['comments'])
-                ? trim((string) $options['comments'])
-                : (!empty($order->comments) ? trim((string) $order->comments) : '');
-
-            $reportComments = trim(
-                "Заказ #OP-{$order->id} | Кому: {$order->recipient} | Реквизиты: {$order->card_or_requisites}"
-                . ($extraComment !== '' ? ' | ' . $extraComment : '')
-            );
-
-            $createdReport = Report::create([
-                'payment_type' => 'other',
-                'date' => !empty($options['date']) ? $options['date'] : now()->format('Y-m-d'),
-                'project_id' => $targetProjectId ?: null,
-                'destination' => $order->purpose,
-                'comments' => $reportComments,
-                'receipt' => $receipt,
-                'total_amount' => $finalAmount,
-                'paid_amount' => $finalAmount,
-                'commission' => 0,
-                'price_per_slot' => $finalAmount,
-                'slots_count' => 1,
-                'paid_slots_count' => 1,
-                'created_by' => $actorName,
-            ]);
-            $createdReport->load('project');
-        }
-
-        $orderUpdates = [
-            'status' => 'paid',
-            'amount' => $finalAmount,
-            'commission' => 0,
-            'receipt' => $receipt,
-            'paid_by' => $order->paid_by ?: $actorName,
-            'paid_at' => $order->paid_at ?: now(),
-        ];
-
-        if ($createdReport) {
-            $orderUpdates['report_id'] = $createdReport->id;
-            if (!empty($options['hasProjectOverride'])) {
-                $orderUpdates['project_id'] = $options['projectId'] ?? null;
+        $txResult = DB::transaction(function () use ($order, $receipt, $actorName, $options): array {
+            $locked = OtherPaymentOrder::whereKey($order->id)->lockForUpdate()->first();
+            if (!$locked) {
+                throw new \RuntimeException("Payment order #{$order->id} not found.");
             }
-        }
-        if (!empty($options['comments'])) {
-            $orderUpdates['comments'] = trim((string) $options['comments']);
+
+            if ($locked->status === 'paid' && $locked->report_id) {
+                $locked->load('project');
+                return [
+                    'alreadyCompleted' => true,
+                    'previousStatus' => 'paid',
+                    'order' => $locked,
+                    'report' => Report::with('project')->find($locked->report_id),
+                ];
+            }
+
+            $previousStatus = $locked->status;
+            $shouldCreateReport = array_key_exists('createExpenseReport', $options)
+                ? (bool) $options['createExpenseReport']
+                : true;
+            $finalAmount = (array_key_exists('amount', $options) && $options['amount'] !== null && (float) $options['amount'] > 0)
+                ? round((float) $options['amount'], 2)
+                : round((float) ($locked->amount ?? 0), 2);
+            $createdReport = null;
+
+            if ($shouldCreateReport && !$locked->report_id) {
+                $targetProjectId = array_key_exists('projectId', $options)
+                    ? $options['projectId']
+                    : $locked->project_id;
+
+                $extraComment = !empty($options['comments'])
+                    ? trim((string) $options['comments'])
+                    : (!empty($locked->comments) ? trim((string) $locked->comments) : '');
+
+                $reportComments = trim(
+                    "Заказ #OP-{$locked->id} | Кому: {$locked->recipient} | Реквизиты: {$locked->card_or_requisites}"
+                    . ($extraComment !== '' ? ' | ' . $extraComment : '')
+                );
+
+                $createdReport = Report::create([
+                    'payment_type' => 'other',
+                    'date' => !empty($options['date']) ? $options['date'] : now()->format('Y-m-d'),
+                    'project_id' => $targetProjectId ?: null,
+                    'destination' => $locked->purpose,
+                    'comments' => $reportComments,
+                    'receipt' => $receipt,
+                    'total_amount' => $finalAmount,
+                    'paid_amount' => $finalAmount,
+                    'commission' => 0,
+                    'price_per_slot' => $finalAmount,
+                    'slots_count' => 1,
+                    'paid_slots_count' => 1,
+                    'created_by' => $actorName,
+                ]);
+                $createdReport->load('project');
+            }
+
+            $orderUpdates = [
+                'status' => 'paid',
+                'amount' => $finalAmount,
+                'commission' => 0,
+                'receipt' => $receipt,
+                'paid_by' => $locked->paid_by ?: $actorName,
+                'paid_at' => $locked->paid_at ?: now(),
+            ];
+
+            if ($createdReport) {
+                $orderUpdates['report_id'] = $createdReport->id;
+                if (!empty($options['hasProjectOverride'])) {
+                    $orderUpdates['project_id'] = $options['projectId'] ?? null;
+                }
+            }
+            if (!empty($options['comments'])) {
+                $orderUpdates['comments'] = trim((string) $options['comments']);
+            }
+
+            $locked->update($orderUpdates);
+            $locked->refresh();
+            $locked->load('project');
+
+            if ($locked->one_time_payment_id) {
+                OneTimePayment::where('id', $locked->one_time_payment_id)
+                    ->update(['status' => 'paid']);
+            }
+
+            return [
+                'alreadyCompleted' => false,
+                'previousStatus' => $previousStatus,
+                'order' => $locked,
+                'report' => $createdReport,
+            ];
+        });
+
+        if (!empty($txResult['alreadyCompleted'])) {
+            return [
+                'order' => $txResult['order'],
+                'report' => $txResult['report'],
+            ];
         }
 
-        $order->update($orderUpdates);
-        $order->refresh();
-        $order->load('project');
-
-        if ($order->one_time_payment_id) {
-            OneTimePayment::where('id', $order->one_time_payment_id)
-                ->update(['status' => 'paid']);
-        }
+        $order = $txResult['order'];
+        $createdReport = $txResult['report'];
+        $previousStatus = $txResult['previousStatus'];
 
         $lang = (string) ($options['lang'] ?? 'ru');
         if ($createdReport) {

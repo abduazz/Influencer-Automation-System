@@ -237,15 +237,29 @@ export default function FinancierWorkspaceView({
     return (oneTimePayments || []).filter((p) => p.status === 'new');
   }, [oneTimePayments]);
 
-  // Resolve target Kanban stage ID(s) corresponding to the "Rekvizitlari olindi" column
+  // Resolve target Kanban stage ID(s) aligned with backend KanbanColumn::getPaymentReadyStageIds()
   const targetPayoutStageIds = useMemo(() => {
-    const matchedByTitle = (kanbanColumns || [])
+    const matchedPrimary = (kanbanColumns || [])
       .filter((col) => /rekvizitlari\s*olindi/i.test(String(col.title || '').trim()))
       .map((col) => String(col.id).trim().toLowerCase())
       .filter(Boolean);
 
-    if (matchedByTitle.length > 0) {
-      return Array.from(new Set(matchedByTitle));
+    if (matchedPrimary.length > 0) {
+      return Array.from(new Set(matchedPrimary));
+    }
+
+    const excluded = new Set(['backlog', 'wishlist', 'negotiation', 'requisites_pending', 'paid_in_progress', 'completed']);
+    const matchedSemantic = (kanbanColumns || [])
+      .filter((col) => {
+        const colId = String(col.id || '').trim().toLowerCase();
+        if (!colId || excluded.has(colId)) return false;
+        if (colId === 'ready_for_payment') return true;
+        return /получен.*реквизит|готов.*оплат|к\s*оплат|ожидает\s*оплат|выплат|to.?lov.*tayyor/i.test(String(col.title || ''));
+      })
+      .map((col) => String(col.id).trim().toLowerCase());
+
+    if (matchedSemantic.length > 0) {
+      return Array.from(new Set(matchedSemantic));
     }
 
     if (typeof window !== 'undefined') {
@@ -270,7 +284,7 @@ export default function FinancierWorkspaceView({
         const total = cleanAmount(item.totalAmount || 0);
         const paid = cleanAmount(item.paidAmount || 0);
         const remaining = Math.max(0, total - paid);
-        const amountDue = remaining > 0 ? remaining : total;
+        const amountDue = remaining;
         const paymentType: 'full' | 'remaining' = paid > 0 && remaining > 0 ? 'remaining' : 'full';
         const req = requisitesByIntegrationId.get(String(item.id)) || null;
         const proj = projectById.get(String(item.projectId));
@@ -284,6 +298,7 @@ export default function FinancierWorkspaceView({
           paymentType,
         };
       })
+      .filter((row) => row.total <= 0 || row.amountDue > 0)
       .sort((a, b) => {
         // Items with filled requisites first
         const ra = a.requisites ? 0 : 1;

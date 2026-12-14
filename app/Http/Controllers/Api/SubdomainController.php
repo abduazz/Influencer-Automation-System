@@ -53,11 +53,20 @@ class SubdomainController extends Controller
         return response()->json($this->getItemsArray());
     }
 
+    protected function requireSuperAdmin(Request $request): void
+    {
+        $actor = app(\App\Services\AuthService::class)->resolveUserFromRequest($request);
+        if (!$actor || !$actor->isSuperAdmin()) {
+            abort(403, 'Только Супер-администратор может управлять субдоменами.');
+        }
+    }
+
     /**
      * Create a new subdomain and optionally assign existing projects to it.
      */
     public function store(Request $request): JsonResponse
     {
+        $this->requireSuperAdmin($request);
         $request->validate([
             'slug' => [
                 'required',
@@ -118,6 +127,7 @@ class SubdomainController extends Controller
      */
     public function update(Request $request, Subdomain $subdomain): JsonResponse
     {
+        $this->requireSuperAdmin($request);
         $request->validate([
             'slug' => [
                 'sometimes',
@@ -154,9 +164,19 @@ class SubdomainController extends Controller
             Project::where('subdomain', $oldSlug)->update(['subdomain' => $newSlug]);
         }
 
-        // If projectIds provided, assign them explicitly
+        // If projectIds provided, assign checked projects and move unchecked projects back to default '1'
         if ($request->has('projectIds')) {
-            Project::whereIn('id', $request->projectIds)->update(['subdomain' => $newSlug]);
+            $selectedIds = array_map('intval', is_array($request->projectIds) ? $request->projectIds : []);
+            if ($newSlug !== '1') {
+                $unassignQuery = Project::where('subdomain', $newSlug);
+                if (!empty($selectedIds)) {
+                    $unassignQuery->whereNotIn('id', $selectedIds);
+                }
+                $unassignQuery->update(['subdomain' => '1']);
+            }
+            if (!empty($selectedIds)) {
+                Project::whereIn('id', $selectedIds)->update(['subdomain' => $newSlug]);
+            }
         }
 
         \App\Services\ActivityLogger::subdomain('UPDATED', "Обновлен субдомен '{$subdomain->slug}' ({$subdomain->name})", [
@@ -188,6 +208,7 @@ class SubdomainController extends Controller
      */
     public function moveProject(Request $request): JsonResponse
     {
+        $this->requireSuperAdmin($request);
         $request->validate([
             'projectId' => 'required|integer|exists:projects,id',
             'targetSubdomain' => 'required|string|exists:subdomains,slug',
@@ -222,8 +243,9 @@ class SubdomainController extends Controller
     /**
      * Delete a subdomain (moves all assigned projects safely back to '1').
      */
-    public function destroy(Subdomain $subdomain): JsonResponse
+    public function destroy(Request $request, Subdomain $subdomain): JsonResponse
     {
+        $this->requireSuperAdmin($request);
         if ($subdomain->slug === '1') {
             return response()->json([
                 'message' => 'Основной субдомен "1" не может быть удален.',

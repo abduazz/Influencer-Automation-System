@@ -294,7 +294,11 @@ export default function App() {
   // Check if current URL route is for external Blogger Requisites form
   const isRequisitesRoute = (new URLSearchParams(window.location.search).get('view') === 'requisites' ||
     window.location.pathname.startsWith('/requisites'));
-  const requisitesToken = new URLSearchParams(window.location.search).get('token') || undefined;
+  const requisitesToken =
+    new URLSearchParams(window.location.search).get('token') ||
+    (window.location.pathname.startsWith('/requisites/')
+      ? window.location.pathname.substring('/requisites/'.length).replace(/\/+$/, '') || undefined
+      : undefined);
 
   // Check if current URL route is for standalone One-Time Payment form
   const isOneTimePaymentRoute = typeof window !== 'undefined' && (
@@ -1432,7 +1436,6 @@ export default function App() {
       const execPages = allowedPages || ['projects', 'timeline', 'reports_feed'];
       return execPages.includes(pageKey);
     }
-    if (pageKey === 'bloggers' || pageKey === 'kanban' || pageKey === 'requisites_directory') return true;
     if (pageKey === 'other_payment_orders') {
       return allowedPages.includes(pageKey) || allowedPages.includes('reports') || allowedPages.includes('other_expenses') || allowedPages.includes('projects');
     }
@@ -1445,14 +1448,7 @@ export default function App() {
     if (allowedUsersLoading) return; // Do not redirect while user permissions are still loading
     if (!currentUserRole || currentUserRole === 'super_admin') return;
 
-    const isAllowedTab =
-      currentUserRole === 'financier'
-        ? hasPageAccess(activeTab)
-        : (activeTab === 'timeline' || activeTab === 'bloggers' || activeTab === 'kanban' || activeTab === 'requisites_directory')
-          ? true
-          : activeTab === 'other_payment_orders'
-            ? hasPageAccess(activeTab)
-            : allowedPages.includes(activeTab);
+    const isAllowedTab = hasPageAccess(activeTab);
     const isSystemTab = ['access', 'logs', 'blogger'].includes(activeTab);
 
     if (!isAllowedTab && !isSystemTab) {
@@ -1581,7 +1577,7 @@ export default function App() {
         {/* Active Tab Router / Standalone Subdomain Gate */}
         {isTimelineSubdomain ? (
           <TimelineView
-            projects={accessibleProjects.length > 0 ? accessibleProjects : allProjects}
+            projects={accessibleProjects}
             integrations={integrations}
             submissions={submissions}
             reports={reports}
@@ -1666,7 +1662,7 @@ export default function App() {
           <>
             {activeTab === 'kanban' && (
               <KanbanView
-                projects={projects}
+                projects={accessibleProjects}
                 integrations={integrations}
                 columns={kanbanColumns}
                 onUpdateColumns={handleUpdateKanbanColumns}
@@ -1692,7 +1688,7 @@ export default function App() {
               <BloggerRequisitesDirectoryView
                 requisitesList={bloggerRequisitesList}
                 integrations={integrations}
-                projects={projects}
+                projects={accessibleProjects}
                 lang={lang}
                 onOpenRequisitesPage={(integrationId) => {
                   setActiveRequisitesToken(integrationId);
@@ -1756,7 +1752,7 @@ export default function App() {
 
             {activeTab === 'bloggers' && currentUserRole !== 'executive' && (
               <BloggersView
-                projects={projects}
+                projects={accessibleProjects}
                 integrations={integrations}
                 lang={lang}
                 userRole={currentUserRole}
@@ -1768,7 +1764,7 @@ export default function App() {
 
             {activeTab === 'reports' && currentUserRole !== 'product_manager' && currentUserRole !== 'executive' && (
               <ReportsView
-                projects={projects}
+                projects={accessibleProjects}
                 integrations={integrations}
                 reports={reports}
                 bloggerRequisitesList={bloggerRequisitesList}
@@ -1785,7 +1781,7 @@ export default function App() {
 
             {activeTab === 'reports_feed' && currentUserRole !== 'product_manager' && (
               <ReportsFeedView
-                projects={projects}
+                projects={accessibleProjects}
                 integrations={integrations}
                 submissions={submissions}
                 reports={reports.filter((r) => r.paymentType !== 'other')}
@@ -1815,7 +1811,7 @@ export default function App() {
 
             {activeTab === 'other_expenses' && currentUserRole !== 'product_manager' && currentUserRole !== 'executive' && (
               <ReportsFeedView
-                projects={projects}
+                projects={accessibleProjects}
                 integrations={integrations}
                 submissions={submissions}
                 reports={reports.filter((r) => r.paymentType === 'other')}

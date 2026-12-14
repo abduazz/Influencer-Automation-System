@@ -292,6 +292,23 @@ class BloggerSubmissionController extends Controller
             }
             if ($configChanged) {
                 $integration->slots_config = $updatedConfig;
+
+                // Auto-complete paid deals once every slot has a submitted proof
+                $publishedCount = 0;
+                for ($i = 1; $i <= $slotsCount; $i++) {
+                    $val = $mergedData["slot_{$i}"] ?? null;
+                    if (is_string($val) && trim($val) !== '') {
+                        $publishedCount++;
+                    }
+                }
+                $isPaidInProgress = $integration->kanban_stage === 'paid_in_progress';
+                $isFullyPaid = ((float) ($integration->total_amount ?? 0) > 0 && (float) ($integration->paid_amount ?? 0) >= (float) $integration->total_amount - 0.01)
+                    || ((int) ($integration->paid_slots_count ?? 0) >= $slotsCount);
+                if ($publishedCount >= $slotsCount && $isPaidInProgress && $isFullyPaid && $integration->status !== 'paused') {
+                    $integration->kanban_stage = 'completed';
+                    $integration->status = 'completed';
+                }
+
                 $integration->saveQuietly();
             }
         }
@@ -361,6 +378,30 @@ class BloggerSubmissionController extends Controller
         $integrationId = $sub->integration_id;
 
         $sub->delete();
+
+        // Clear published flags in parent Integration->slots_config so Timeline & Dashboard stay consistent
+        if ($integrationId) {
+            $integration = Integration::find($integrationId);
+            if ($integration && is_array($integration->slots_config)) {
+                $cleanedConfig = array_map(function ($slot) {
+                    if (!is_array($slot)) {
+                        return $slot;
+                    }
+                    unset($slot['publishedUrl'], $slot['publishedAt']);
+                    $slot['isPublished'] = false;
+                    if (($slot['stage'] ?? '') === 'published') {
+                        $slot['stage'] = 'planned';
+                    }
+                    return $slot;
+                }, $integration->slots_config);
+                $integration->slots_config = $cleanedConfig;
+                if ($integration->kanban_stage === 'completed' || $integration->status === 'completed') {
+                    $integration->kanban_stage = 'paid_in_progress';
+                    $integration->status = 'active';
+                }
+                $integration->saveQuietly();
+            }
+        }
 
         \App\Services\ActivityLogger::submission('DELETED', "Удален отчет блогера ID #{$subId} (интеграция #{$integrationId})", [
             'submission_id' => $subId,

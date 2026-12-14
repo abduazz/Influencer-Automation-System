@@ -40,11 +40,6 @@ class User extends Authenticatable implements FilamentUser
         return $this->hasMany(UserSession::class);
     }
 
-    public function passkeys(): HasMany
-    {
-        return $this->hasMany(UserPasskey::class);
-    }
-
     public function authChallenges(): HasMany
     {
         return $this->hasMany(AuthChallenge::class);
@@ -111,7 +106,7 @@ class User extends Authenticatable implements FilamentUser
 
     public function canAccessPanel(Panel $panel): bool
     {
-        return $this->role instanceof UserRole;
+        return $this->isSuperAdmin();
     }
 
     public function isSuperAdmin(): bool

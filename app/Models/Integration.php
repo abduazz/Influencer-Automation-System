@@ -220,17 +220,20 @@ class Integration extends Model
             $repPaid = (float) ($rep->paid_amount ?? 0);
             $repTotal = (float) ($rep->total_amount ?? 0);
             $repPrice = (float) ($rep->price_per_slot ?? 0);
+            $repCommission = max(0.0, (float) ($rep->commission ?? 0));
             $repPaidSlots = (int) ($rep->paid_slots_count ?? 0);
 
-            if ($rep->payment_type === 'full' || ($repPaidSlots > 0 && $repPaidSlots >= (int) $rep->slots_count)) {
-                $repPaid = $repTotal;
+            if ($rep->payment_type === 'full' || ($repPaidSlots > 0 && $rep->slots_count > 0 && $repPaidSlots >= (int) $rep->slots_count)) {
+                $repPaid = $repPaid > 0 ? $repPaid : $repTotal;
             } elseif ($repPaid <= 0 && $repPrice > 0 && $repPaidSlots > 0) {
                 $repPaid = $repPrice * $repPaidSlots;
             } elseif ($repPaid <= 0 && $repTotal > 0) {
                 $repPaid = $repTotal;
             }
 
-            $totalPaidAmount += $repPaid;
+            // Exclude bank commission from blogger payout so commission never inflates blogger price_per_slot
+            $repNetPaid = max(0.0, $repPaid - $repCommission);
+            $totalPaidAmount += $repNetPaid;
 
             $totalPaidSlots += $repPaidSlots;
 
@@ -239,7 +242,15 @@ class Integration extends Model
             }
 
             if (!empty($rep->slots_config) && is_array($rep->slots_config)) {
-                $mergedSlotsConfig = array_merge($mergedSlotsConfig, $rep->slots_config);
+                foreach ($rep->slots_config as $sIdx => $sItem) {
+                    if (!is_array($sItem)) {
+                        continue;
+                    }
+                    $slotPos = isset($sItem['slot']) && (int) $sItem['slot'] > 0
+                        ? ((int) $sItem['slot'] - 1)
+                        : $sIdx;
+                    $mergedSlotsConfig[$slotPos] = array_merge($mergedSlotsConfig[$slotPos] ?? [], $sItem);
+                }
             }
         }
 
@@ -281,10 +292,18 @@ class Integration extends Model
                     : ($minDate ? $minDate->format('Y-m-d') : now()->format('Y-m-d')));
 
             // Slots configuration: prioritized from the latest report, falling back to existing integration slot
+            $slotPlatform = $repSlot['platform'] ?? $ownSlot['platform'] ?? $this->platform ?? 'Instagram';
+            $defaultSlotFormat = match ($slotPlatform) {
+                'Instagram' => 'Stories',
+                'Telegram' => 'Post',
+                'YouTube' => 'Shorts',
+                'TikTok' => 'VideoPost',
+                default => 'Post',
+            };
             $slotItem = [
                 'slot' => $i,
-                'platform' => $repSlot['platform'] ?? $ownSlot['platform'] ?? $this->platform ?? 'Instagram',
-                'format' => $repSlot['format'] ?? $ownSlot['format'] ?? 'Post',
+                'platform' => $slotPlatform,
+                'format' => $repSlot['format'] ?? $ownSlot['format'] ?? $defaultSlotFormat,
                 'projectId' => $repSlot['projectId'] ?? $ownSlot['projectId'] ?? (string) $this->project_id,
                 'allocatedAt' => $allocatedAt,
             ];

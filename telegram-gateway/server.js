@@ -321,6 +321,7 @@ function setupMessageListener() {
       } catch (e) {}
 
       // Extract media metadata (zero disk usage, 100% confidential)
+      let mediaUrl = null;
       let mediaType = null;
       let mediaDuration = null;
       let mediaFilename = null;
@@ -586,13 +587,8 @@ async function startQrLogin() {
   return { isAuthorized: false, qr: currentQr };
 }
 
-// HTTP Server
+// HTTP Server (bound strictly to localhost so only Laravel backend can access it)
 const server = http.createServer(async (req, res) => {
-  // CORS
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
     res.end();
@@ -868,13 +864,6 @@ const server = http.createServer(async (req, res) => {
         }
 
         return sendJson(500, { error: err.message || 'Failed to send message via Telegram' });
-      } finally {
-        if (body.mediaPath && fs.existsSync(body.mediaPath)) {
-          try {
-            fs.unlinkSync(body.mediaPath);
-            console.log(`[GATEWAY] 🧹 Deleted temporary media file to preserve disk space: ${body.mediaPath}`);
-          } catch (e) {}
-        }
       }
     }
 
@@ -1212,8 +1201,8 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// Start Server
-server.listen(PORT, '0.0.0.0', () => {
+// Start Server (localhost only)
+server.listen(PORT, '127.0.0.1', () => {
   console.log(`🚀 Telegram MTProto Gateway running on http://127.0.0.1:${PORT}`);
   initClient();
 });

@@ -210,8 +210,10 @@ Artisan::command('bloggers:sync-subscribers {--dry-run : Only preview updates wi
 
     foreach ($integrations as $item) {
         $clean = strtolower(trim(ltrim($item->blogger_name, '@#')));
-        if ($clean && !isset($uniqueBloggers[$clean])) {
-            $uniqueBloggers[$clean] = $item;
+        $plat = strtolower(trim((string) ($item->platform ?? 'Instagram')));
+        $groupKey = "{$plat}|{$clean}";
+        if ($clean && !isset($uniqueBloggers[$groupKey])) {
+            $uniqueBloggers[$groupKey] = $item;
         }
     }
 
@@ -220,12 +222,13 @@ Artisan::command('bloggers:sync-subscribers {--dry-run : Only preview updates wi
     $synced = 0;
     $today = now()->format('Y-m-d');
 
-    foreach ($uniqueBloggers as $cleanName => $sample) {
+    foreach ($uniqueBloggers as $groupKey => $sample) {
+        [$platKey, $cleanName] = explode('|', $groupKey, 2);
         $platform = $sample->platform ?? 'Instagram';
         if (strtolower($platform) === 'telegram') {
-            $target = $sample->telegram_username ?: $sample->blogger_page_link ?: $sample->blogger_name;
+            $target = $sample->blogger_page_link ?: $sample->blogger_name;
         } else {
-            $target = $sample->blogger_page_link ?: $sample->blogger_name ?: $sample->telegram_username;
+            $target = $sample->blogger_page_link ?: $sample->blogger_name;
         }
 
         $result = $apiService->fetchSubscriberCount($platform, $target ?? '', $sample->subscribers_count);
@@ -239,7 +242,10 @@ Artisan::command('bloggers:sync-subscribers {--dry-run : Only preview updates wi
         $this->info("✓ @{$cleanName} ({$platform}): {$count} subscribers (source: {$result['source']})");
 
         if (!$dryRun) {
-            $deals = $integrations->filter(fn($i) => strtolower(trim(ltrim($i->blogger_name, '@#'))) === $cleanName);
+            $deals = $integrations->filter(fn($i) =>
+                strtolower(trim(ltrim($i->blogger_name, '@#'))) === $cleanName &&
+                strtolower(trim((string) ($i->platform ?? 'Instagram'))) === $platKey
+            );
             foreach ($deals as $deal) {
                 $history = $deal->subscribers_history ?? [];
                 if (empty($history)) {
@@ -294,13 +300,14 @@ Artisan::command('integrations:sync-reports {--id= : Specific integration ID to 
         $this->info("Updated Report #{$rep->id} ({$rep->channel_blogger}): paid_amount fixed to {$rep->total_amount}");
     }
 
-    // 2. Merge duplicate integrations for the same blogger & project
+    // 2. Merge duplicate integrations for the same blogger, project & platform
     $allDeals = \App\Models\Integration::all();
     $grouped = [];
     foreach ($allDeals as $int) {
         if (empty($int->blogger_name) || empty($int->project_id)) continue;
         $norm = preg_replace('/[@#\s_\-\.]+/', '', strtolower(trim($int->blogger_name)));
-        $key = "{$int->project_id}_{$norm}";
+        $plat = strtolower(trim((string) ($int->platform ?? '')));
+        $key = "{$int->project_id}_{$plat}_{$norm}";
         $grouped[$key][] = $int;
     }
     foreach ($grouped as $key => $dealList) {
@@ -490,7 +497,13 @@ Artisan::command('integrations:repair-from-reports {--dry-run : Preview missing 
             }
         }
 
-        if ($allFilled && $integration->status !== 'paused' && ($integration->kanban_stage !== 'completed' || $integration->status !== 'completed')) {
+        $prePaymentStages = array_values(array_unique(array_merge(
+            ['backlog', 'wishlist', 'negotiation', 'requisites_pending', 'ready_for_payment'],
+            \App\Models\KanbanColumn::getPaymentReadyStageIds()
+        )));
+        $isPrePaymentStage = in_array((string) $integration->kanban_stage, $prePaymentStages, true);
+
+        if ($allFilled && !$isPrePaymentStage && $integration->status !== 'paused' && ($integration->kanban_stage !== 'completed' || $integration->status !== 'completed')) {
             if ($dryRun) {
                 $this->warn("[DRY-RUN] Integration #{$integration->id} ({$integration->blogger_name}, proj #{$integration->project_id}) has all {$totalSlots} slots filled -> will restore status to completed.");
             } else {

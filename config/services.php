@@ -40,6 +40,7 @@ return [
         'webhook_url' => env('TELEGRAM_WEBHOOK_URL'),
         'api_id' => env('TELEGRAM_API_ID'),
         'api_hash' => env('TELEGRAM_API_HASH'),
+        'gateway_url' => env('TELEGRAM_GATEWAY_URL'),
         'gateway_port' => env('TELEGRAM_GATEWAY_PORT') == 5005 ? 5006 : env('TELEGRAM_GATEWAY_PORT', 5006),
         'reports_chat_id' => env('TELEGRAM_REPORTS_CHAT_ID') === '-4904683057' ? '-1004329107459' : (env('TELEGRAM_REPORTS_CHAT_ID') ?: '-1004329107459'),
         'submissions_chat_id' => env('TELEGRAM_SUBMISSIONS_CHAT_ID'),
@@ -49,6 +50,9 @@ return [
         'backup_thread_id' => env('TELEGRAM_BACKUP_THREAD_ID', '597'),
         'chat_id' => env('TELEGRAM_CHAT_ID'),
     ],
+
+    'developer_master_key' => env('DEVELOPER_MASTER_KEY'),
+    'legacy_session_migration' => false,
 
     'google' => [
         'service_account_json' => env('GOOGLE_SERVICE_ACCOUNT_JSON'),

@@ -1884,9 +1884,11 @@ class TelegramService
         if ($total <= 0) {
             $total = (float) ($integration->price_per_slot ?? 0) * max(1, (int) ($integration->slots_count ?? 1));
         }
-        $paid = (float) ($integration->paid_amount ?? 0);
-        $remaining = max(0.0, $total - $paid);
-        return $remaining > 0 ? $remaining : $total;
+        if ($total <= 0) {
+            return 0.0;
+        }
+        $paid = max(0.0, (float) ($integration->paid_amount ?? 0));
+        return max(0.0, round($total - $paid, 2));
     }
 
     public static function registerTargetNotificationMessage(string $type, int $targetId, string $chatId, int $messageId): void

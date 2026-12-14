@@ -17,8 +17,8 @@ class TelegramGatewayController extends Controller
 {
     public function getGatewayUrl(): string
     {
-        if ($envUrl = env('TELEGRAM_GATEWAY_URL')) {
-            return rtrim($envUrl, '/');
+        if ($envUrl = config('services.telegram.gateway_url')) {
+            return rtrim((string) $envUrl, '/');
         }
         $port = config('services.telegram.gateway_port');
         if (!$port || $port == 5005) {
@@ -168,30 +168,8 @@ class TelegramGatewayController extends Controller
      */
     public function checkSuperAdmin(Request $request): bool
     {
-        $user = auth()->user();
-
-        if (!$user) {
-            $email = $request->header('X-User-Email') ?: $request->input('userEmail');
-            if ($email) {
-                $user = User::where('email', strtolower($email))->first();
-            }
-        }
-
-        if ($user && $user->role === UserRole::SuperAdmin) {
-            return true;
-        }
-
-        $headerRole = $request->header('X-User-Role') ?: $request->input('userRole');
-        if ($headerRole === 'super_admin') {
-            return true;
-        }
-
-        $headerEmail = strtolower($request->header('X-User-Email') ?: $request->input('userEmail') ?: '');
-        if ($headerEmail && (str_contains($headerEmail, 'admin') || $headerEmail === 'chief1' || $headerEmail === 'abduazz')) {
-            return true;
-        }
-
-        return false;
+        $user = app(\App\Services\AuthService::class)->resolveUserFromRequest($request);
+        return $user instanceof User && $user->isSuperAdmin();
     }
 
     /**

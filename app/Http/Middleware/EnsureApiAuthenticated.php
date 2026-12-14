@@ -55,7 +55,6 @@ class EnsureApiAuthenticated
         // Auth endpoints
         if ($method === 'POST' && in_array($path, [
             'api/auth/logout',
-            'api/auth/migrate-legacy',
             'api/auth/telegram/request-code',
             'api/auth/telegram/verify-code',
             'api/auth/telegram/webapp',
@@ -127,7 +126,7 @@ class EnsureApiAuthenticated
         }
 
         $appKey = config('app.key');
-        $devKey = env('DEVELOPER_MASTER_KEY');
+        $devKey = config('services.developer_master_key');
 
         if (!empty($appKey) && hash_equals($appKey, $providedKey)) {
             return true;

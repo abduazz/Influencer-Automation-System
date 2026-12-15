@@ -1536,6 +1536,8 @@ class TelegramChatController extends Controller
 
             $order->update(['amount' => $newAmount, 'commission' => 0]);
             $order->refresh();
+            $order->load('project');
+            TelegramService::updateOtherPaymentOrderNotification($order);
 
             if (!empty($order->receipt)) {
                 $this->sendReceiptAttachedReadyPrompt($chatId, $order);

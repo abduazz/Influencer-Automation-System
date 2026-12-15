@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\UserRole;
 use App\Http\Controllers\Controller;
 use App\Models\OneTimePayment;
 use App\Models\OtherPaymentOrder;
 use App\Models\Report;
+use App\Models\User;
 use App\Services\ActivityLogger;
 use App\Services\AuthService;
 use App\Services\TelegramService;
@@ -168,9 +170,73 @@ class OtherPaymentOrderController extends Controller
         ]);
 
         $authUser = app(AuthService::class)->resolveUserFromRequest($request);
-        $actorName = $authUser ? ($authUser->name ?: $authUser->email) : null;
+        if (!$authUser) {
+            return response()->json(['message' => 'Требуется авторизация.'], 401);
+        }
+        $actorName = $authUser->name ?: $authUser->email;
 
-        $previousStatus = $otherPaymentOrder->status;
+        $previousStatus = (string) ($otherPaymentOrder->status ?? 'pending');
+        $newStatus = (array_key_exists('status', $validated) && $validated['status'])
+            ? (string) $validated['status']
+            : null;
+        $isStatusChange = $newStatus !== null && $newStatus !== $previousStatus;
+
+        $detailFields = ['recipient', 'cardOrRequisites', 'purpose', 'amount', 'projectId', 'desiredDate', 'priority', 'comments'];
+        $hasDetailUpdates = false;
+        foreach ($detailFields as $field) {
+            if (array_key_exists($field, $validated)) {
+                $hasDetailUpdates = true;
+                break;
+            }
+        }
+
+        if ($isStatusChange) {
+            if ($previousStatus === 'paid') {
+                if (!$this->isSuperAdmin($authUser)) {
+                    return response()->json([
+                        'message' => 'Только Super Admin может вернуть оплаченный заказ в ожидание.',
+                    ], 403);
+                }
+                if ($newStatus !== 'pending') {
+                    return response()->json([
+                        'message' => 'Оплаченный заказ можно только вернуть в ожидание.',
+                    ], 422);
+                }
+            } elseif (!$this->canManagePaymentStatus($authUser)) {
+                return response()->json([
+                    'message' => 'Только финансист или Super Admin может менять статус заказа.',
+                ], 403);
+            }
+        }
+
+        if ($hasDetailUpdates) {
+            if ($previousStatus === 'paid') {
+                return response()->json([
+                    'message' => 'Нельзя редактировать оплаченный заказ. Сначала верните его в ожидание (доступно только Super Admin).',
+                ], 422);
+            }
+            if ($previousStatus === 'rejected' && !$isStatusChange) {
+                return response()->json([
+                    'message' => 'Нельзя редактировать отклонённый заказ. Сначала верните его в ожидание.',
+                ], 422);
+            }
+            if (!$this->canEditOrDeleteActiveOrder($authUser, $otherPaymentOrder)) {
+                return response()->json([
+                    'message' => 'Вы можете редактировать только собственные заказы.',
+                ], 403);
+            }
+        }
+
+        $previousAmount = (float) ($otherPaymentOrder->amount ?? 0);
+        $previousRecipient = (string) ($otherPaymentOrder->recipient ?? '');
+        $previousCard = (string) ($otherPaymentOrder->card_or_requisites ?? '');
+        $previousPurpose = (string) ($otherPaymentOrder->purpose ?? '');
+        $previousProjectId = $otherPaymentOrder->project_id;
+        $previousDesiredDate = $otherPaymentOrder->desired_date
+            ? (is_string($otherPaymentOrder->desired_date) ? substr($otherPaymentOrder->desired_date, 0, 10) : $otherPaymentOrder->desired_date->format('Y-m-d'))
+            : null;
+        $previousPriority = (string) ($otherPaymentOrder->priority ?? 'normal');
+        $previousComments = (string) ($otherPaymentOrder->comments ?? '');
         $updates = [];
 
         if (array_key_exists('recipient', $validated)) {
@@ -232,10 +298,31 @@ class OtherPaymentOrderController extends Controller
             if ($newStatus === 'pending') {
                 $updates['paid_by'] = null;
                 $updates['paid_at'] = null;
+                if ($previousStatus === 'paid') {
+                    $updates['receipt'] = null;
+                    $updates['report_id'] = null;
+                }
             }
         }
 
-        $otherPaymentOrder->update($updates);
+        $revertedFromPaid = $previousStatus === 'paid' && (($updates['status'] ?? null) === 'pending');
+        $linkedReportIdToDelete = $revertedFromPaid ? $otherPaymentOrder->report_id : null;
+
+        DB::transaction(function () use ($otherPaymentOrder, $updates, $revertedFromPaid, $linkedReportIdToDelete) {
+            $otherPaymentOrder->update($updates);
+
+            if ($revertedFromPaid) {
+                if ($linkedReportIdToDelete) {
+                    Report::whereKey($linkedReportIdToDelete)->delete();
+                }
+                if ($otherPaymentOrder->one_time_payment_id) {
+                    OneTimePayment::where('id', $otherPaymentOrder->one_time_payment_id)
+                        ->where('status', 'paid')
+                        ->update(['status' => 'ordered']);
+                }
+            }
+        });
+
         $otherPaymentOrder->refresh();
         $otherPaymentOrder->load('project');
 
@@ -251,12 +338,66 @@ class OtherPaymentOrderController extends Controller
             } catch (\Throwable $e) {
                 Log::warning('Failed to send other payment order status notification: ' . $e->getMessage());
             }
+        } elseif (!in_array((string) $otherPaymentOrder->status, ['paid', 'rejected'], true)) {
+            $newAmount = (float) ($otherPaymentOrder->amount ?? 0);
+            $newRecipient = (string) ($otherPaymentOrder->recipient ?? '');
+            $newCard = (string) ($otherPaymentOrder->card_or_requisites ?? '');
+            $newPurpose = (string) ($otherPaymentOrder->purpose ?? '');
+            $newDesiredDate = $otherPaymentOrder->desired_date
+                ? (is_string($otherPaymentOrder->desired_date) ? substr($otherPaymentOrder->desired_date, 0, 10) : $otherPaymentOrder->desired_date->format('Y-m-d'))
+                : null;
+            $newPriority = (string) ($otherPaymentOrder->priority ?? 'normal');
+            $newComments = (string) ($otherPaymentOrder->comments ?? '');
+
+            $detailsChanged =
+                abs($newAmount - $previousAmount) >= 0.01
+                || $newRecipient !== $previousRecipient
+                || $newCard !== $previousCard
+                || $newPurpose !== $previousPurpose
+                || $otherPaymentOrder->project_id !== $previousProjectId
+                || $newDesiredDate !== $previousDesiredDate
+                || $newPriority !== $previousPriority
+                || $newComments !== $previousComments;
+
+            if ($detailsChanged) {
+                $changeLines = [];
+                if (abs($newAmount - $previousAmount) >= 0.01) {
+                    $changeLines[] = "• 💰 <b>Сумма:</b> "
+                        . number_format($previousAmount, 0, '.', ' ') . " → "
+                        . number_format($newAmount, 0, '.', ' ') . " UZS";
+                }
+                if ($newCard !== $previousCard) {
+                    $changeLines[] = "• 💳 <b>Реквизиты изменены:</b> " . TelegramService::formatCardForTelegram($newCard);
+                }
+                if ($newRecipient !== $previousRecipient) {
+                    $changeLines[] = "• 👤 <b>Кому:</b> " . TelegramService::escape($newRecipient);
+                }
+                if ($newPurpose !== $previousPurpose) {
+                    $changeLines[] = "• 🎯 <b>Цель:</b> " . TelegramService::escape($newPurpose);
+                }
+                if ($newPriority !== $previousPriority && $newPriority === 'urgent') {
+                    $changeLines[] = "• 🔴 <b>Приоритет:</b> СРОЧНЫЙ";
+                }
+
+                try {
+                    TelegramService::updateOtherPaymentOrderNotification($otherPaymentOrder, $changeLines, $actorName);
+                } catch (\Throwable $e) {
+                    Log::warning('Failed to update other payment order Telegram notification: ' . $e->getMessage());
+                }
+            }
         }
 
-        ActivityLogger::report('OTHER_PAYMENT_ORDER_UPDATED', "Обновлён заказ прочего платежа #OP-{$otherPaymentOrder->id} (статус: {$otherPaymentOrder->status})", [
-            'order_id' => $otherPaymentOrder->id,
-            'status' => $otherPaymentOrder->status,
-        ]);
+        if ($revertedFromPaid) {
+            ActivityLogger::report('OTHER_PAYMENT_ORDER_REVERTED', "Оплаченный заказ #OP-{$otherPaymentOrder->id} возвращён в ожидание ({$actorName})", [
+                'order_id' => $otherPaymentOrder->id,
+                'deleted_report_id' => $linkedReportIdToDelete,
+            ]);
+        } else {
+            ActivityLogger::report('OTHER_PAYMENT_ORDER_UPDATED', "Обновлён заказ прочего платежа #OP-{$otherPaymentOrder->id} (статус: {$otherPaymentOrder->status})", [
+                'order_id' => $otherPaymentOrder->id,
+                'status' => $otherPaymentOrder->status,
+            ]);
+        }
 
         return response()->json($this->formatItem($otherPaymentOrder));
     }
@@ -278,7 +419,12 @@ class OtherPaymentOrderController extends Controller
         ]);
 
         $authUser = app(AuthService::class)->resolveUserFromRequest($request);
-        $actorName = $authUser ? ($authUser->name ?: $authUser->email) : 'Financier';
+        if (!$this->canManagePaymentStatus($authUser)) {
+            return response()->json([
+                'message' => 'Только финансист или Super Admin может отмечать заказ оплаченным.',
+            ], 403);
+        }
+        $actorName = $authUser->name ?: $authUser->email;
 
         $rawIncoming = isset($validated['receipt']) ? trim((string) $validated['receipt']) : '';
         if ($rawIncoming !== '' && MediaController::isMediaUrl($rawIncoming)) {
@@ -488,8 +634,25 @@ class OtherPaymentOrderController extends Controller
         return app(ReportController::class)->formatReport($createdReport);
     }
 
-    public function destroy(OtherPaymentOrder $otherPaymentOrder)
+    public function destroy(Request $request, OtherPaymentOrder $otherPaymentOrder)
     {
+        $authUser = app(AuthService::class)->resolveUserFromRequest($request);
+        if (!$authUser) {
+            return response()->json(['message' => 'Требуется авторизация.'], 401);
+        }
+
+        if ($otherPaymentOrder->status === 'paid') {
+            return response()->json([
+                'message' => 'Нельзя удалить оплаченный заказ. Сначала верните его в ожидание (доступно только Super Admin).',
+            ], 422);
+        }
+
+        if (!$this->canEditOrDeleteActiveOrder($authUser, $otherPaymentOrder)) {
+            return response()->json([
+                'message' => 'Недостаточно прав для удаления этого заказа.',
+            ], 403);
+        }
+
         $id = $otherPaymentOrder->id;
         $otherPaymentOrder->delete();
 
@@ -498,6 +661,40 @@ class OtherPaymentOrderController extends Controller
         ]);
 
         return response()->json(['success' => true]);
+    }
+
+    private function isSuperAdmin(?User $user): bool
+    {
+        return $user?->role === UserRole::SuperAdmin;
+    }
+
+    private function canManagePaymentStatus(?User $user): bool
+    {
+        return in_array($user?->role, [UserRole::SuperAdmin, UserRole::Financier], true);
+    }
+
+    private function isOrderOwner(?User $user, OtherPaymentOrder $order): bool
+    {
+        if (!$user || empty($order->created_by)) {
+            return false;
+        }
+        $createdBy = mb_strtolower(trim((string) $order->created_by));
+        $name = mb_strtolower(trim((string) ($user->name ?? '')));
+        $email = mb_strtolower(trim((string) ($user->email ?? '')));
+
+        return ($name !== '' && $createdBy === $name) || ($email !== '' && $createdBy === $email);
+    }
+
+    private function canEditOrDeleteActiveOrder(?User $user, OtherPaymentOrder $order): bool
+    {
+        if (!$user) {
+            return false;
+        }
+        if (in_array($user->role, [UserRole::SuperAdmin, UserRole::Financier, UserRole::PrManager], true)) {
+            return true;
+        }
+
+        return $this->isOrderOwner($user, $order);
     }
 
     public function formatItem(OtherPaymentOrder $order): array

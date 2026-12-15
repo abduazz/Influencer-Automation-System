@@ -1939,6 +1939,7 @@ export default function App() {
                   return created;
                 }}
                 onUpdateOrder={async (id, payload) => {
+                  const prevOrder = otherPaymentOrders.find((o) => String(o.id) === String(id));
                   const updated = await updateOtherPaymentOrder(id, payload);
                   setOtherPaymentOrders((prev) => prev.map((o) => (String(o.id) === String(id) ? updated : o)));
                   if (updated.status === 'paid' && updated.oneTimePaymentId) {
@@ -1949,6 +1950,19 @@ export default function App() {
                           : p
                       )
                     );
+                  } else if (prevOrder?.status === 'paid' && updated.status === 'pending') {
+                    if (prevOrder.reportId) {
+                      setReports((prev) => prev.filter((r) => String(r.id) !== String(prevOrder.reportId)));
+                    }
+                    if (updated.oneTimePaymentId) {
+                      setOneTimePayments((prev) =>
+                        prev.map((p) =>
+                          String(p.id) === String(updated.oneTimePaymentId)
+                            ? { ...p, status: 'ordered' }
+                            : p
+                        )
+                      );
+                    }
                   }
                   return updated;
                 }}
@@ -1958,7 +1972,7 @@ export default function App() {
                 }}
                 onPayOrder={handlePayOtherPaymentOrder}
                 onCreateReportFromOrder={
-                  currentUserRole !== 'product_manager' && currentUserRole !== 'executive' && hasPageAccess('reports')
+                  (currentUserRole === 'super_admin' || currentUserRole === 'financier') && hasPageAccess('reports')
                     ? (order) => {
                         setPendingOrderIdForReport(order.id);
                         setReportsInitialState({

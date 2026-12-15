@@ -355,10 +355,32 @@ export default function OtherPaymentOrdersView({
     }
   };
 
-  const canDeleteItem = (createdBy?: string | null) => {
-    if (userRole === 'super_admin' || userRole === 'pr_manager') return true;
-    const actor = (currentUserName || currentUserEmail || '').toLowerCase();
-    return Boolean(actor && createdBy && createdBy.toLowerCase() === actor);
+  const isSuperAdmin = userRole === 'super_admin';
+  const isFinancier = userRole === 'financier';
+  const canManagePaymentStatus = isSuperAdmin || isFinancier;
+
+  const isOrderOwner = (createdBy?: string | null) => {
+    const owner = (createdBy || '').trim().toLowerCase();
+    if (!owner) return false;
+    const actorName = (currentUserName || '').trim().toLowerCase();
+    const actorEmail = (currentUserEmail || '').trim().toLowerCase();
+    return Boolean((actorName && owner === actorName) || (actorEmail && owner === actorEmail));
+  };
+
+  const canEditOrder = (order: OtherPaymentOrder) => {
+    if (order.status === 'paid' || order.status === 'rejected') return false;
+    return isSuperAdmin || isFinancier || userRole === 'pr_manager' || isOrderOwner(order.createdBy);
+  };
+
+  const canDeleteOrder = (order: OtherPaymentOrder) => {
+    if (order.status === 'paid') return false;
+    return isSuperAdmin || isFinancier || userRole === 'pr_manager' || isOrderOwner(order.createdBy);
+  };
+
+  const canRevertToPending = (order: OtherPaymentOrder) => {
+    if (order.status === 'paid') return isSuperAdmin;
+    if (order.status === 'rejected') return canManagePaymentStatus;
+    return false;
   };
 
   return (
@@ -475,7 +497,19 @@ export default function OtherPaymentOrdersView({
 
       {/* Orders List */}
       <div className="space-y-3">
-        {filteredOrders.map((order) => (
+        {filteredOrders.map((order) => {
+          const showPayBtn = canManagePaymentStatus && order.status !== 'paid';
+          const showRejectBtn = canManagePaymentStatus && order.status === 'pending';
+          const showRevertBtn = canRevertToPending(order);
+          const showCreateReportBtn = Boolean(
+            onCreateReportFromOrder && canManagePaymentStatus && !order.reportId && order.status !== 'rejected'
+          );
+          const showEditBtn = canEditOrder(order);
+          const showDeleteBtn = canDeleteOrder(order);
+          const hasAnyAction =
+            showPayBtn || showRejectBtn || showRevertBtn || showCreateReportBtn || showEditBtn || showDeleteBtn;
+
+          return (
           <div
             key={order.id}
             className="bg-white border border-neutral-200/90 hover:border-neutral-300 rounded-2xl p-4 sm:p-5 shadow-2xs transition space-y-3"
@@ -572,9 +606,10 @@ export default function OtherPaymentOrdersView({
             </button>
 
             {/* Action Row */}
+            {hasAnyAction && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-100">
               <div className="flex flex-wrap items-center gap-2">
-                {order.status !== 'paid' && (
+                {showPayBtn && (
                   <button
                     type="button"
                     onClick={() => openPayModal(order)}
@@ -585,7 +620,7 @@ export default function OtherPaymentOrdersView({
                   </button>
                 )}
 
-                {order.status === 'pending' && (
+                {showRejectBtn && (
                   <button
                     type="button"
                     onClick={() => onUpdateOrder(order.id, { status: 'rejected', lang })}
@@ -596,10 +631,21 @@ export default function OtherPaymentOrdersView({
                   </button>
                 )}
 
-                {(order.status === 'paid' || order.status === 'rejected') && (
+                {showRevertBtn && (
                   <button
                     type="button"
-                    onClick={() => onUpdateOrder(order.id, { status: 'pending', lang })}
+                    onClick={() => {
+                      if (order.status === 'paid') {
+                        const msg =
+                          lang === 'ru'
+                            ? `Вернуть оплаченный заказ #OP-${order.id} в ожидание? Прикреплённый чек и связанный отчёт в «Прочих расходах» будут удалены.`
+                            : lang === 'uz'
+                              ? `To‘langan #OP-${order.id} buyurtmani kutilmoqdaga qaytarasizmi? Biriktirilgan chek va «Boshqa xarajatlar»dagi bog‘langan hisobot o‘chiriladi.`
+                              : `Revert paid order #OP-${order.id} back to pending? The attached receipt and linked expense report will be removed.`;
+                        if (!window.confirm(msg)) return;
+                      }
+                      onUpdateOrder(order.id, { status: 'pending', lang });
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-[11px] font-bold transition cursor-pointer"
                   >
                     <Clock className="w-3.5 h-3.5" />
@@ -607,7 +653,7 @@ export default function OtherPaymentOrdersView({
                   </button>
                 )}
 
-                {onCreateReportFromOrder && !order.reportId && (
+                {showCreateReportBtn && onCreateReportFromOrder && (
                   <button
                     type="button"
                     onClick={() => onCreateReportFromOrder(order)}
@@ -619,16 +665,19 @@ export default function OtherPaymentOrdersView({
                 )}
               </div>
 
+              {(showEditBtn || showDeleteBtn) && (
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => openEditModal(order)}
-                  className="p-1.5 rounded-lg text-neutral-400 hover:text-black hover:bg-neutral-100 transition cursor-pointer"
-                  title={lang === 'ru' ? 'Редактировать' : 'Edit'}
-                >
-                  <Edit3 className="w-4 h-4" />
-                </button>
-                {canDeleteItem(order.createdBy) && (
+                {showEditBtn && (
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(order)}
+                    className="p-1.5 rounded-lg text-neutral-400 hover:text-black hover:bg-neutral-100 transition cursor-pointer"
+                    title={lang === 'ru' ? 'Редактировать' : 'Edit'}
+                  >
+                    <Edit3 className="w-4 h-4" />
+                  </button>
+                )}
+                {showDeleteBtn && (
                   <button
                     type="button"
                     onClick={() => {
@@ -643,9 +692,12 @@ export default function OtherPaymentOrdersView({
                   </button>
                 )}
               </div>
+              )}
             </div>
+            )}
           </div>
-        ))}
+          );
+        })}
 
         {filteredOrders.length === 0 && (
           <div className="bg-white border border-dashed border-neutral-200 rounded-2xl p-10 text-center space-y-2">

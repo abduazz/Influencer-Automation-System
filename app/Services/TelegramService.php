@@ -424,6 +424,10 @@ class TelegramService
                     ? $options['reply_markup']
                     : json_encode($options['reply_markup'], JSON_UNESCAPED_UNICODE);
             }
+            if (!empty($options['reply_to_message_id'])) {
+                $params['reply_to_message_id'] = (int) $options['reply_to_message_id'];
+                $params['allow_sending_without_reply'] = true;
+            }
 
             // First attempt: HTML parse mode
             $first = $attemptPost($params);
@@ -1786,6 +1790,50 @@ class TelegramService
         }
     }
 
+    public static function editMessageText($chatId, int $messageId, string $text, array $options = []): bool
+    {
+        $token = config('services.telegram.bot_token');
+        if (!$token || !$chatId || $messageId <= 0) {
+            return false;
+        }
+
+        $params = [
+            'chat_id' => $chatId,
+            'message_id' => $messageId,
+            'text' => $text,
+            'parse_mode' => 'HTML',
+        ];
+        if (!empty($options['reply_markup'])) {
+            $params['reply_markup'] = is_string($options['reply_markup'])
+                ? $options['reply_markup']
+                : json_encode($options['reply_markup'], JSON_UNESCAPED_UNICODE);
+        }
+
+        try {
+            $res = self::httpClient(10)->post("https://api.telegram.org/bot{$token}/editMessageText", $params);
+            if ($res->successful() || str_contains($res->body(), 'message is not modified')) {
+                return true;
+            }
+
+            $body = $res->body();
+            if (str_contains($body, 'can\'t parse entities') || str_contains($body, 'failed to find end tag')) {
+                $plainParams = $params;
+                $plainParams['text'] = strip_tags($text);
+                unset($plainParams['parse_mode']);
+                $retry = self::httpClient(10)->post("https://api.telegram.org/bot{$token}/editMessageText", $plainParams);
+                if ($retry->successful() || str_contains($retry->body(), 'message is not modified')) {
+                    return true;
+                }
+            }
+
+            Log::warning("Telegram editMessageText failed for chat {$chatId} msg {$messageId}: {$body}");
+            return false;
+        } catch (\Throwable $e) {
+            Log::warning("Telegram editMessageText exception for chat {$chatId} msg {$messageId}: " . $e->getMessage());
+            return false;
+        }
+    }
+
     public static function clearMessageInlineKeyboard($chatId, $messageId): bool
     {
         $token = config('services.telegram.bot_token');
@@ -1929,6 +1977,7 @@ class TelegramService
             }
         }
         if ($type === 'order') {
+            \Illuminate\Support\Facades\Cache::forget("tg_order_card_msgs:{$targetId}");
             $legacyList = \Illuminate\Support\Facades\Cache::pull("tg_order_msg_list:{$targetId}", []);
             if (is_array($legacyList)) {
                 foreach ($legacyList as $entry) {
@@ -2132,18 +2181,14 @@ class TelegramService
         }
     }
 
-    public static function sendOtherPaymentOrderNotification($order, string $action = 'created', string $lang = 'ru'): bool
+    protected static function buildOtherPaymentOrderMessage($order, string $action = 'created', bool $isUpdated = false): array
     {
-        $financiers = self::resolveVerifiedFinanciers();
-        if ($financiers->isEmpty()) {
-            Log::warning("No bot-verified financier (role=financier with linked telegram_id) found for payment order #OP-{$order->id}; DM skipped.");
-            return false;
-        }
-
         $header = match ($action) {
             'paid' => "✅ <b>Прочий платёж оплачен (#OP-{$order->id})</b>",
             'rejected' => "❌ <b>Заказ платежа отклонён (#OP-{$order->id})</b>",
-            default => "🧾 <b>Новый заказ платежа (#OP-{$order->id})</b>",
+            default => $isUpdated
+                ? "🧾 <b>Заказ платежа (#OP-{$order->id})</b> <i>(обновлено)</i>"
+                : "🧾 <b>Новый заказ платежа (#OP-{$order->id})</b>",
         };
 
         $text = "{$header}\n\n";
@@ -2198,19 +2243,109 @@ class TelegramService
             $options['reply_markup'] = ['inline_keyboard' => $keyboard];
         }
 
+        return ['text' => $text, 'options' => $options];
+    }
+
+    public static function sendOtherPaymentOrderNotification($order, string $action = 'created', string $lang = 'ru'): bool
+    {
+        $financiers = self::resolveVerifiedFinanciers();
+        if ($financiers->isEmpty()) {
+            Log::warning("No bot-verified financier (role=financier with linked telegram_id) found for payment order #OP-{$order->id}; DM skipped.");
+            return false;
+        }
+
+        $payload = self::buildOtherPaymentOrderMessage($order, $action, false);
+        $text = $payload['text'];
+        $options = $payload['options'];
+
+        $cardMessages = \Illuminate\Support\Facades\Cache::get("tg_order_card_msgs:{$order->id}", []);
+        if (!is_array($cardMessages)) {
+            $cardMessages = [];
+        }
+
         $anySent = false;
         foreach ($financiers as $financier) {
-            $res = self::sendMessage((string) $financier->telegram_id, $text, null, $options);
+            $chatId = (string) $financier->telegram_id;
+            $res = self::sendMessage($chatId, $text, null, $options);
             if ($res) {
                 $anySent = true;
                 $sentMsgId = (int) ($res['result']['message_id'] ?? 0);
                 if ($sentMsgId > 0 && $action === 'created') {
-                    self::registerOrderNotificationMessage((int) $order->id, (string) $financier->telegram_id, $sentMsgId);
+                    self::registerOrderNotificationMessage((int) $order->id, $chatId, $sentMsgId);
+                    $cardMessages[$chatId] = $sentMsgId;
                 }
             }
         }
 
+        if ($action === 'created' && !empty($cardMessages)) {
+            \Illuminate\Support\Facades\Cache::put("tg_order_card_msgs:{$order->id}", $cardMessages, now()->addDays(14));
+        }
+
         return $anySent;
+    }
+
+    public static function updateOtherPaymentOrderNotification($order, array $changeLines = [], ?string $actorName = null): bool
+    {
+        if (in_array((string) ($order->status ?? ''), ['paid', 'rejected'], true)) {
+            return false;
+        }
+
+        $orderId = (int) $order->id;
+        $cardMessages = \Illuminate\Support\Facades\Cache::get("tg_order_card_msgs:{$orderId}", []);
+        if (!is_array($cardMessages)) {
+            $cardMessages = [];
+        }
+
+        // Fallback for orders created before tg_order_card_msgs was introduced:
+        // take the first registered notification message per chat_id.
+        if (empty($cardMessages)) {
+            $fallbackLists = [
+                \Illuminate\Support\Facades\Cache::get("tg_target_msg_list:order:{$orderId}", []),
+                \Illuminate\Support\Facades\Cache::get("tg_order_msg_list:{$orderId}", []),
+            ];
+            foreach ($fallbackLists as $list) {
+                if (!is_array($list)) {
+                    continue;
+                }
+                foreach ($list as $entry) {
+                    $cId = (string) ($entry['chat_id'] ?? '');
+                    $mId = (int) ($entry['message_id'] ?? 0);
+                    if ($cId !== '' && $mId > 0 && !isset($cardMessages[$cId])) {
+                        $cardMessages[$cId] = $mId;
+                    }
+                }
+            }
+        }
+
+        if (empty($cardMessages)) {
+            return false;
+        }
+
+        $payload = self::buildOtherPaymentOrderMessage($order, 'created', true);
+        $anyUpdated = false;
+
+        foreach ($cardMessages as $chatId => $messageId) {
+            $msgId = (int) $messageId;
+            if ((string) $chatId === '' || $msgId <= 0) {
+                continue;
+            }
+
+            $edited = self::editMessageText((string) $chatId, $msgId, $payload['text'], $payload['options']);
+            if ($edited) {
+                $anyUpdated = true;
+            }
+
+            if (!empty($changeLines)) {
+                $ping = "✏️ <b>Заказ #OP-{$orderId} обновлён</b>"
+                    . ($actorName ? " (" . self::escape($actorName) . ")" : '')
+                    . "\n" . implode("\n", $changeLines);
+                self::sendMessage((string) $chatId, $ping, null, [
+                    'reply_to_message_id' => $msgId,
+                ]);
+            }
+        }
+
+        return $anyUpdated;
     }
 
     /**

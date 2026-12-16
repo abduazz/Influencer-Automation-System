@@ -1514,7 +1514,7 @@ export default function App() {
 
       {/* Mobile Top Header (Hidden on standalone routes) */}
       {!isBloggerCabinetRoute && !isRequisitesRoute && !isOneTimePaymentRoute && !isTimelineSubdomain && (
-        <header className="fixed top-0 left-0 right-0 bg-white/95 border-b border-neutral-200/85 h-14 flex items-center justify-between px-4 z-50 md:hidden shadow-sm backdrop-blur-md">
+        <header className="fixed top-0 left-0 right-0 bg-white/95 border-b border-neutral-200/85 h-14 flex items-center justify-between px-4 z-40 md:hidden shadow-sm backdrop-blur-md">
           <div className="flex items-center gap-2">
             <span className="font-black text-xs tracking-wider uppercase text-neutral-800">
               Tezi.uz
@@ -1553,10 +1553,10 @@ export default function App() {
       <main className={`flex-1 ${isTimelineSubdomain
         ? 'min-h-screen w-full p-2.5 sm:p-4 lg:px-6 lg:py-4'
         : activeTab === 'kanban'
-          ? 'h-screen overflow-hidden flex flex-col p-2 md:p-3 pt-16 md:pt-2.5 pb-20 md:pb-2'
+          ? 'h-dvh overflow-hidden flex flex-col p-2 md:p-3 pt-16 md:pt-2.5 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-2'
           : (activeTab === 'projects' || activeTab === 'reports_feed' || activeTab === 'other_expenses' || activeTab === 'financier_workspace' || activeTab === 'other_payment_orders')
-            ? 'overflow-y-auto h-screen relative pt-16 p-3 sm:p-4 md:p-5 lg:px-6 lg:py-4 pb-28 md:pt-4'
-            : 'overflow-y-auto h-screen relative pt-16 p-4 pb-28 md:p-8 lg:p-12 md:pt-8'
+            ? 'overflow-y-auto h-dvh relative pt-16 p-3 sm:p-4 md:p-5 lg:px-6 lg:py-4 pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:pt-4 md:pb-5 lg:pb-4'
+            : 'overflow-y-auto h-dvh relative pt-16 p-4 pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:p-8 lg:p-12 md:pt-8 md:pb-8 lg:pb-12'
         }`}>
         {/* Dynamic Simulated Query Parameter Info Bar */}
         {!isTimelineSubdomain && simulatedUrlParams.platform && currentUserRole === 'super_admin' && (
@@ -2006,7 +2006,7 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar (Hidden on standalone routes) */}
       {!isBloggerCabinetRoute && !isRequisitesRoute && !isOneTimePaymentRoute && !isTimelineSubdomain && (
         <nav
-          className="fixed bottom-0 left-0 right-0 bg-white/95 border-t border-neutral-200/90 z-50 md:hidden shadow-lg backdrop-blur-md overflow-x-auto"
+          className="fixed bottom-0 left-0 right-0 bg-white/95 border-t border-neutral-200/90 z-40 md:hidden shadow-lg backdrop-blur-md overflow-x-auto"
           style={{ paddingBottom: 'max(0px, env(safe-area-inset-bottom))' }}
         >
           <div className="flex items-center justify-around min-w-full h-16 px-1 gap-1">

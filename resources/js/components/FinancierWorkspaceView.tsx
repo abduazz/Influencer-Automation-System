@@ -1114,9 +1114,9 @@ export default function FinancierWorkspaceView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl shadow-2xl border border-neutral-200 w-full max-w-md my-auto overflow-hidden text-left"
+            className="bg-white rounded-2xl shadow-2xl border border-neutral-200 w-full max-w-md my-auto max-h-[90dvh] flex flex-col overflow-hidden text-left"
           >
-            <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between bg-neutral-50/50">
+            <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between bg-neutral-50/50 shrink-0">
               <div>
                 <h3 className="font-black text-sm text-black">
                   {payingOrder.status === 'paid'
@@ -1136,7 +1136,7 @@ export default function FinancierWorkspaceView({
               </button>
             </div>
 
-            <form onSubmit={handleConfirmPay} className="p-6 space-y-4">
+            <form onSubmit={handleConfirmPay} className="p-5 sm:p-6 space-y-4 overflow-y-auto">
               {payError && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
                   {payError}

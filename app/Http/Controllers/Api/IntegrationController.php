@@ -1548,6 +1548,10 @@ class IntegrationController extends Controller
                 $extraComment !== '' ? $extraComment : null,
             ]);
 
+            $reportCreator = !empty(trim((string) ($locked->created_by ?? '')))
+                ? trim((string) $locked->created_by)
+                : $actorName;
+
             $report = Report::create([
                 'payment_type' => $paymentType,
                 'date' => !empty($options['date']) ? $options['date'] : now()->format('Y-m-d'),
@@ -1565,7 +1569,7 @@ class IntegrationController extends Controller
                 'comments' => implode(' | ', $commentParts),
                 'slots_config' => $locked->slots_config,
                 'receipt' => $receipt,
-                'created_by' => $actorName,
+                'created_by' => $reportCreator,
             ]);
             $report->load('project');
 
@@ -1598,7 +1602,7 @@ class IntegrationController extends Controller
         $report = $txResult['report'];
         $amountDue = $txResult['amountDue'];
 
-        TelegramService::dispatchCompletedReportDelivery($report, $receipt, (string) ($options['lang'] ?? 'ru'), $actorName);
+        TelegramService::dispatchCompletedReportDelivery($report, $receipt, (string) ($options['lang'] ?? 'ru'), $report->created_by ?: $actorName);
 
         try {
             TelegramService::clearTargetNotificationKeyboards('integration', (int) $integration->id);

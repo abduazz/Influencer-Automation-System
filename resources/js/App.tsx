@@ -922,9 +922,14 @@ export default function App() {
       return item;
     }));
 
+    const targetOrder =
+      pendingOrderIdForReport && newRep.paymentType === 'other'
+        ? otherPaymentOrders.find((o) => String(o.id) === String(pendingOrderIdForReport))
+        : undefined;
+
     const report = await createReport({
       ...newRep,
-      createdBy: newRep.createdBy || currentUserName || currentUserEmail || undefined,
+      createdBy: targetOrder?.createdBy || newRep.createdBy || currentUserName || currentUserEmail || undefined,
     }, currentUserEmail || undefined);
     setReports((prev) => [report, ...prev]);
 

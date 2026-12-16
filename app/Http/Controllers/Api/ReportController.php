@@ -148,12 +148,25 @@ class ReportController extends Controller
 
             $paymentType = $request->input('paymentType', 'prepaid');
 
+            $actorEmail = $request->header('X-User-Email');
+            $actorUser = $actorEmail
+                ? \App\Models\User::where('email', strtolower(trim($actorEmail)))->first()
+                : null;
+
             $createdByName = $request->input('createdBy');
-            if (empty($createdByName)) {
-                $email = $request->header('X-User-Email');
-                if ($email) {
-                    $user = \App\Models\User::where('email', strtolower(trim($email)))->first();
-                    $createdByName = $user ? $user->name : $email;
+            if (empty($createdByName) && $actorEmail) {
+                $createdByName = $actorUser ? $actorUser->name : $actorEmail;
+            }
+
+            if ($paymentType !== 'other' && $request->filled('integrationId')) {
+                $linkedInt = Integration::find($request->input('integrationId'));
+                $cleanBloggerInput = trim(str_replace(['@', '#'], '', (string) ($request->channelBlogger ?? '')));
+                if (
+                    $linkedInt &&
+                    !empty(trim((string) ($linkedInt->created_by ?? ''))) &&
+                    ($cleanBloggerInput === '' || Integration::bloggerNamesMatch($linkedInt->blogger_name, $cleanBloggerInput))
+                ) {
+                    $createdByName = trim((string) $linkedInt->created_by);
                 }
             }
 
@@ -463,6 +476,15 @@ class ReportController extends Controller
 
                         if (empty($existingIntegration->created_by) && !empty($createdByName)) {
                             $existingIntegrationUpdate['created_by'] = $createdByName;
+                        } elseif (
+                            !empty(trim((string) $existingIntegration->created_by)) &&
+                            ($isPrePaymentStage || $actorUser?->role === \App\Enums\UserRole::Financier)
+                        ) {
+                            $managerName = trim((string) $existingIntegration->created_by);
+                            if ($report->created_by !== $managerName) {
+                                $report->created_by = $managerName;
+                                $report->saveQuietly();
+                            }
                         }
 
                         if (blank($existingIntegration->blogger_cabinet_token)) {

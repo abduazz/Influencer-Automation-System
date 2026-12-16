@@ -538,6 +538,10 @@ class OtherPaymentOrderController extends Controller
                     . ($extraComment !== '' ? ' | ' . $extraComment : '')
                 );
 
+                $reportCreator = !empty(trim((string) ($locked->created_by ?? '')))
+                    ? trim((string) $locked->created_by)
+                    : $actorName;
+
                 $createdReport = Report::create([
                     'payment_type' => 'other',
                     'date' => !empty($options['date']) ? $options['date'] : now()->format('Y-m-d'),
@@ -551,7 +555,7 @@ class OtherPaymentOrderController extends Controller
                     'price_per_slot' => $finalAmount,
                     'slots_count' => 1,
                     'paid_slots_count' => 1,
-                    'created_by' => $actorName,
+                    'created_by' => $reportCreator,
                 ]);
                 $createdReport->load('project');
             }
@@ -605,7 +609,7 @@ class OtherPaymentOrderController extends Controller
 
         $lang = (string) ($options['lang'] ?? 'ru');
         if ($createdReport) {
-            TelegramService::dispatchCompletedReportDelivery($createdReport, $receipt, $lang, $actorName);
+            TelegramService::dispatchCompletedReportDelivery($createdReport, $receipt, $lang, $createdReport->created_by ?: $actorName);
         }
 
         if (($options['notify'] ?? true) && $previousStatus !== 'paid') {

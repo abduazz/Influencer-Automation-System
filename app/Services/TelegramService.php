@@ -1552,6 +1552,7 @@ class TelegramService
         if (!empty($requisites['registrationAddress'])) {
             $text .= "📍 <b>Адрес:</b> " . self::escape((string) $requisites['registrationAddress']) . "\n";
         }
+        $text .= self::formatIntegrationCommentsForTelegram($integration);
         if (!empty($integration->created_by)) {
             $text .= "✍️ <b>Менеджер:</b> " . self::escape((string) $integration->created_by) . "\n";
         }
@@ -1939,6 +1940,113 @@ class TelegramService
         return max(0.0, round($total - $paid, 2));
     }
 
+    public static function extractIntegrationComments($integration): array
+    {
+        if (!$integration) {
+            return [];
+        }
+
+        $raw = is_object($integration)
+            ? ($integration->comments ?? null)
+            : (is_array($integration) ? ($integration['comments'] ?? null) : null);
+
+        if ($raw === null && is_object($integration) && method_exists($integration, 'getRawOriginal')) {
+            $rawOriginal = $integration->getRawOriginal('comments');
+            if (is_string($rawOriginal)) {
+                $trimmedOriginal = trim($rawOriginal);
+                if ($trimmedOriginal !== '' && !in_array(strtolower($trimmedOriginal), ['null', '[]', '""'], true)) {
+                    $decoded = json_decode($trimmedOriginal, true);
+                    $raw = (json_last_error() === JSON_ERROR_NONE) ? $decoded : $trimmedOriginal;
+                }
+            }
+        }
+
+        if (is_int($raw) || is_float($raw)) {
+            return [(string) $raw];
+        }
+
+        if (is_string($raw)) {
+            $trimmed = trim($raw);
+            if ($trimmed === '') {
+                return [];
+            }
+            $decoded = json_decode($trimmed, true);
+            if (json_last_error() === JSON_ERROR_NONE && (is_array($decoded) || is_string($decoded))) {
+                $raw = $decoded;
+            } else {
+                return [$trimmed];
+            }
+        }
+
+        if (is_string($raw)) {
+            $trimmed = trim($raw);
+            return $trimmed !== '' ? [$trimmed] : [];
+        }
+
+        if (!is_array($raw) || empty($raw)) {
+            return [];
+        }
+
+        if (array_key_exists('text', $raw) && !array_is_list($raw)) {
+            $raw = [$raw];
+        }
+
+        $comments = [];
+        foreach ($raw as $item) {
+            $text = null;
+            if (is_array($item) && array_key_exists('text', $item) && is_scalar($item['text']) && !is_bool($item['text'])) {
+                $text = trim((string) $item['text']);
+            } elseif (is_object($item) && isset($item->text) && is_scalar($item->text) && !is_bool($item->text)) {
+                $text = trim((string) $item->text);
+            } elseif (is_scalar($item) && !is_bool($item)) {
+                $text = trim((string) $item);
+            }
+
+            if ($text !== null && $text !== '') {
+                $comments[] = $text;
+            }
+        }
+
+        return $comments;
+    }
+
+    public static function formatIntegrationCommentsForTelegram($integration, int $maxLength = 800): string
+    {
+        $comments = self::extractIntegrationComments($integration);
+        if (empty($comments)) {
+            return '';
+        }
+
+        if (count($comments) === 1) {
+            $text = $comments[0];
+            if (mb_strlen($text, 'UTF-8') > $maxLength) {
+                $text = rtrim(mb_substr($text, 0, max(1, $maxLength - 1), 'UTF-8')) . '…';
+            }
+            return "💬 <b>Комментарий:</b> " . self::escape($text) . "\n";
+        }
+
+        $lines = [];
+        $usedLength = 0;
+        for ($i = count($comments) - 1; $i >= 0; $i--) {
+            $text = $comments[$i];
+            $remaining = $maxLength - $usedLength;
+            if ($remaining <= 0) {
+                break;
+            }
+            if (mb_strlen($text, 'UTF-8') > $remaining) {
+                if (empty($lines)) {
+                    $text = rtrim(mb_substr($text, 0, max(1, $remaining - 1), 'UTF-8')) . '…';
+                } else {
+                    break;
+                }
+            }
+            array_unshift($lines, '• ' . self::escape($text));
+            $usedLength += mb_strlen($text, 'UTF-8') + 3;
+        }
+
+        return "💬 <b>Комментарии:</b>\n" . implode("\n", $lines) . "\n";
+    }
+
     public static function registerTargetNotificationMessage(string $type, int $targetId, string $chatId, int $messageId): void
     {
         if ($targetId <= 0 || $chatId === '' || $messageId <= 0) {
@@ -2075,6 +2183,7 @@ class TelegramService
             . "💰 <b>Сумма:</b> " . number_format($paidNow, 0, '.', ' ') . " {$currency}\n"
             . ($commission > 0 ? "🏦 <b>В т.ч. комиссия банка:</b> " . number_format($commission, 0, '.', ' ') . " {$currency}\n" : '')
             . "🎯 <b>Цель:</b> {$purpose}\n"
+            . self::formatIntegrationCommentsForTelegram($integration)
             . "✅ <b>Оплатил:</b> " . self::escape($actorName) . "\n"
             . "📊 <b>Отчёт создан и этап переведён в «Оплачено / В работе»</b>";
 

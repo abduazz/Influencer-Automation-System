@@ -1078,7 +1078,9 @@ class TelegramChatController extends Controller
                         . "👤 <b>Кому:</b> {$recipient}\n"
                         . "💳 <b>На карту / счёт:</b> {$cardFormatted}\n"
                         . "💰 <b>Сумма:</b> " . number_format($displayAmt, 0, '.', ' ') . " {$currency}\n"
-                        . "🎯 <b>Цель:</b> {$purpose}\n\n"
+                        . "🎯 <b>Цель:</b> {$purpose}\n"
+                        . TelegramService::formatIntegrationCommentsForTelegram($integration)
+                        . "\n"
                         . "После отправки фото нажмите <b>«✅ Оплачено»</b>."
                     );
                 }
@@ -1692,7 +1694,9 @@ class TelegramChatController extends Controller
             . "👤 <b>Кому:</b> {$recipient} (" . TelegramService::escape((string) $integration->blogger_name) . ")\n"
             . "💳 <b>Карта / Счёт:</b> {$cardFormatted}\n"
             . "💰 <b>Сумма:</b> {$totalLabel} {$currency}\n"
-            . "🎯 <b>Цель:</b> {$purpose}\n\n"
+            . "🎯 <b>Цель:</b> {$purpose}\n"
+            . TelegramService::formatIntegrationCommentsForTelegram($integration)
+            . "\n"
             . "Если сумма изменилась (например, из-за комиссии банка) — нажмите <b>«✏️ Изменить сумму»</b>, либо подтвердите оплату кнопкой <b>«✅ Оплачено»</b>.",
             null,
             ['reply_markup' => ['inline_keyboard' => $keyboard]]

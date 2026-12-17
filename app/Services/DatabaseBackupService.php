@@ -15,13 +15,39 @@ use Illuminate\Support\Facades\Log;
 class DatabaseBackupService
 {
     /**
-     * Create a clean database backup snapshot in storage/backups/
+     * Resolve a writable backup directory, falling back to a per-user directory in /tmp
+     * if storage/backups is owned by a different OS user (e.g. root/www-data vs CLI user).
+     */
+    protected function resolveWritableBackupDir(): string
+    {
+        $primary = storage_path('backups');
+        if (!is_dir($primary)) {
+            @mkdir($primary, 0775, true);
+        }
+        if (is_dir($primary) && is_writable($primary)) {
+            return $primary;
+        }
+
+        $uidSuffix = function_exists('posix_geteuid') ? (string) posix_geteuid() : preg_replace('/[^a-zA-Z0-9_-]/', '', get_current_user());
+        $fallback = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'ias_backups_' . ($uidSuffix ?: 'default');
+        if (!is_dir($fallback)) {
+            @mkdir($fallback, 0775, true);
+        }
+        if (is_dir($fallback) && is_writable($fallback)) {
+            Log::warning("Backup directory {$primary} is not writable; using fallback directory {$fallback}");
+            return $fallback;
+        }
+
+        throw new \RuntimeException("Нет прав на запись ни в {$primary}, ни в {$fallback}.");
+    }
+
+    /**
+     * Create a clean database backup snapshot in storage/backups/ (or fallback /tmp dir)
      * Supports SQLite, MySQL, MariaDB, and PostgreSQL.
      */
     public function createBackup(): string
     {
-        $backupDir = storage_path('backups');
-        File::ensureDirectoryExists($backupDir);
+        $backupDir = $this->resolveWritableBackupDir();
 
         $date = now()->format('Y-m-d_His');
         $connection = DB::connection();

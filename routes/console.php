@@ -531,9 +531,15 @@ Artisan::command('db:backup {--telegram : Send backup to Telegram topic #597} {-
         $this->info("Uploading backup to Telegram topic #597...");
         $res = $service->sendToTelegram($file);
         if ($res['success']) {
-            $this->info("Backup successfully sent to Telegram: " . $res['file']);
-            \App\Services\ActivityLogger::backup('TELEGRAM_SENT', "Резервная копия базы данных успешно отправлена в Telegram (тема #597)", [
+            $storage = $res['storage'] ?? 'telegram';
+            $driveUrl = $res['drive_url'] ?? null;
+            $this->info("Backup successfully delivered ({$storage}): " . $res['file'] . ($driveUrl ? " -> {$driveUrl}" : ''));
+            \App\Services\ActivityLogger::backup('TELEGRAM_SENT', $driveUrl
+                ? "Резервная копия БД загружена на Google Drive и ссылка отправлена в Telegram (тема #597)"
+                : "Резервная копия базы данных успешно отправлена в Telegram (тема #597)", [
                 'file_name' => $res['file'] ?? basename($file),
+                'storage' => $storage,
+                'drive_url' => $driveUrl,
                 'source' => 'scheduler',
             ]);
         } else {
@@ -544,9 +550,66 @@ Artisan::command('db:backup {--telegram : Send backup to Telegram topic #597} {-
             ], 'error');
         }
     }
-})->purpose('Create database backup snapshot and upload to Telegram topic #597')
+})->purpose('Create database backup snapshot and upload to Google Drive / Telegram topic #597')
   ->dailyAt('03:00')
   ->timezone(config('app.timezone', 'Asia/Tashkent'));
+
+Artisan::command('gdrive:auth {--client-id= : Google OAuth Client ID} {--client-secret= : Google OAuth Client Secret} {--redirect-uri=http://localhost : OAuth Redirect URI}', function () {
+    $clientId = trim((string) ($this->option('client-id') ?: config('services.google.drive.client_id') ?: $this->ask('Введите GOOGLE_DRIVE_CLIENT_ID')));
+    $clientSecret = trim((string) ($this->option('client-secret') ?: config('services.google.drive.client_secret') ?: $this->secret('Введите GOOGLE_DRIVE_CLIENT_SECRET')));
+    $redirectUri = trim((string) ($this->option('redirect-uri') ?: 'http://localhost'));
+
+    if ($clientId === '' || $clientSecret === '') {
+        $this->error('GOOGLE_DRIVE_CLIENT_ID и GOOGLE_DRIVE_CLIENT_SECRET обязательны.');
+        return 1;
+    }
+
+    $authUrl = \App\Services\GoogleDriveBackupService::buildAuthorizationUrl($clientId, $redirectUri);
+
+    $this->newLine();
+    $this->info('1. Откройте эту ссылку в браузере (под вашим Google-аккаунтом на 1 TB) и разрешите доступ:');
+    $this->line($authUrl);
+    $this->newLine();
+    $this->comment('2. После подтверждения браузер перенаправит на http://localhost/?code=... (страница может не открыться — это нормально).');
+    $this->comment('   Скопируйте ВСЮ ссылку из адресной строки браузера (или только значение параметра code) и вставьте ниже:');
+
+    $rawInput = trim((string) $this->ask('Вставьте URL или code'));
+    if ($rawInput === '') {
+        $this->error('Код авторизации не указан.');
+        return 1;
+    }
+
+    $code = $rawInput;
+    if (str_contains($rawInput, 'code=')) {
+        $parsedQuery = parse_url($rawInput, PHP_URL_QUERY);
+        parse_str((string) $parsedQuery, $qParams);
+        if (!empty($qParams['code'])) {
+            $code = (string) $qParams['code'];
+        }
+    }
+
+    try {
+        $tokenData = \App\Services\GoogleDriveBackupService::exchangeAuthorizationCode($clientId, $clientSecret, $code, $redirectUri);
+        $refreshToken = $tokenData['refresh_token'] ?? null;
+
+        if (empty($refreshToken)) {
+            $this->error('Google не вернул refresh_token. Убедитесь, что вы ранее не выдавали доступ этому приложению (или отзовите его в myaccount.google.com/permissions и повторите).');
+            return 1;
+        }
+
+        $this->newLine();
+        $this->info('✅ Успешно! Добавьте эти строки в .env на сервере:');
+        $this->line("GOOGLE_DRIVE_CLIENT_ID={$clientId}");
+        $this->line("GOOGLE_DRIVE_CLIENT_SECRET={$clientSecret}");
+        $this->line("GOOGLE_DRIVE_REFRESH_TOKEN={$refreshToken}");
+        $this->line('GOOGLE_DRIVE_FOLDER_ID=<ID_папки_из_URL_Google_Drive>');
+        $this->newLine();
+        return 0;
+    } catch (\Throwable $e) {
+        $this->error('Ошибка обмена кода: ' . $e->getMessage());
+        return 1;
+    }
+})->purpose('One-time OAuth 2.0 helper to obtain GOOGLE_DRIVE_REFRESH_TOKEN for Google Drive DB backups');
 
 Artisan::command('telegram:setup-webhook {--url= : Explicit webhook URL override} {--force : Re-register even if already pointing to the same URL}', function () {
     $token = config('services.telegram.bot_token');

@@ -57,6 +57,17 @@ return [
     'google' => [
         'service_account_json' => env('GOOGLE_SERVICE_ACCOUNT_JSON'),
         'spreadsheet_id' => env('GOOGLE_SPREADSHEET_ID', '1_TBYmmaWZPIG5_Kz2Sr706w6Km_VS-l7Q2UtKADrrus'),
+        'drive' => [
+            'folder_id' => env('GOOGLE_DRIVE_FOLDER_ID'),
+            'folder_name' => env('GOOGLE_DRIVE_FOLDER_NAME', 'IAS Database Backups'),
+            'organize_by_month' => filter_var(env('GOOGLE_DRIVE_ORGANIZE_BY_MONTH', true), FILTER_VALIDATE_BOOLEAN),
+            'client_id' => env('GOOGLE_DRIVE_CLIENT_ID'),
+            'client_secret' => env('GOOGLE_DRIVE_CLIENT_SECRET'),
+            'refresh_token' => env('GOOGLE_DRIVE_REFRESH_TOKEN'),
+            'use_service_account' => filter_var(env('GOOGLE_DRIVE_USE_SERVICE_ACCOUNT', false), FILTER_VALIDATE_BOOLEAN),
+            'public_link' => filter_var(env('GOOGLE_DRIVE_PUBLIC_LINK', false), FILTER_VALIDATE_BOOLEAN),
+            'retention_days' => (int) env('GOOGLE_DRIVE_RETENTION_DAYS', 0),
+        ],
     ],
 
     'instagram' => [

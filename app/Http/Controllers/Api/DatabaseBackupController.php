@@ -72,13 +72,22 @@ class DatabaseBackupController extends Controller
         $result = $this->backupService->sendToTelegram();
 
         if ($result['success']) {
-            \App\Services\ActivityLogger::backup('TELEGRAM_SENT', "Резервная копия базы данных успешно отправлена в Telegram (тема #597)", [
-                'file_name' => $result['file'] ?? $result['file_name'] ?? '',
-            ]);
+            $driveUrl = $result['drive_url'] ?? null;
+            \App\Services\ActivityLogger::backup(
+                'TELEGRAM_SENT',
+                $driveUrl
+                    ? "Резервная копия БД загружена на Google Drive и ссылка отправлена в Telegram (тема #597)"
+                    : "Резервная копия базы данных успешно отправлена в Telegram (тема #597)",
+                [
+                    'file_name' => $result['file'] ?? $result['file_name'] ?? '',
+                    'storage' => $result['storage'] ?? 'telegram',
+                    'drive_url' => $driveUrl,
+                ]
+            );
 
             return response()->json([
                 'success' => true,
-                'message' => 'Резервная копия успешно отправлена в Telegram!',
+                'message' => $result['message'] ?? 'Резервная копия успешно отправлена в Telegram!',
                 'data' => $result,
             ]);
         }

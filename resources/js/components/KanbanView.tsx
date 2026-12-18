@@ -1590,6 +1590,7 @@ Bu esa storisda otmetka qilish uchun.
             const totalColumnBudget = columnDeals.reduce((sum, item) => sum + (item.totalAmount || 0), 0);
             const isOver = dragOverColumnId === column.id;
             const isBacklogOverFirstCol = isFirstCol && isBacklogHidden && dragOverColumnId === 'backlog';
+            const isArosatColumn = /arosat|аросат/i.test(`${column.title || ''} ${column.id || ''}`);
 
             return (
               <div
@@ -1628,7 +1629,7 @@ Bu esa storisda otmetka qilish uchun.
                   : isOver
                     ? 'border-indigo-500 ring-2 ring-indigo-500/20 bg-indigo-50/20 shadow-md'
                     : 'border-neutral-200 shadow-2xs'
-                  }`}
+                  } ${isArosatColumn && !isOver && !isBacklogOverFirstCol ? 'opacity-55 hover:opacity-90' : ''}`}
               >
                 {/* Backlog Drop Hint on first column when hovering left edge */}
                 {isBacklogOverFirstCol && (
